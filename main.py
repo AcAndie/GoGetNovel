@@ -1,4 +1,4 @@
-"""Entrypoint shim for Cào Text v2."""
+"""Entrypoint shim for GoGetNovel v3."""
 from __future__ import annotations
 
 import os
@@ -9,7 +9,7 @@ _SRC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src")
 if _SRC_DIR not in sys.path:
     sys.path.insert(0, _SRC_DIR)
 
-from cao_text.cli import main
+from gogetnovel.cli import main  # noqa: E402
 
 if __name__ == "__main__":
     raise SystemExit(main())

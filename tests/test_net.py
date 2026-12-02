@@ -1,4 +1,4 @@
-"""Unit tests cho cao_text.net (DomainSessionPool, PlaywrightPool, fetch_page).
+"""Unit tests cho gogetnovel.net (DomainSessionPool, PlaywrightPool, fetch_page).
 
 Chạy hoàn toàn OFFLINE bằng mock / fake objects theo quy tắc §3.2.
 """
@@ -10,8 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from cao_text.net.browser import PlaywrightPool
-from cao_text.net.http import (
+from gogetnovel.net.browser import PlaywrightPool
+from gogetnovel.net.http import (
     CHROME_VERSIONS,
     CloudflareBlockedError,
     DomainSessionPool,

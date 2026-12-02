@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from cao_text.learn.candidates import (
+from gogetnovel.learn.candidates import (
     find_content_candidates,
     find_next_candidates,
     find_raw_titles,

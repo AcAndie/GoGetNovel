@@ -1,5 +1,5 @@
 # ─────────────────────────────────────────────────────────────────────────────
-# Cào Text — User Config (v2.0.0)
+# GoGetNovel — User Config (v3.0.0)
 #
 # Copy file này thành `config.toml` rồi chỉnh thoải mái.
 # `config.toml` được .gitignore — riêng từng user, không commit.
@@ -7,8 +7,8 @@
 # Priority order:
 #   CLI flag (--output-mode ...) > env > config.toml > code default
 #
-# API key/secret VẪN ở `.env` — KHÔNG bỏ vô đây (.env gitignored riêng).
 # Mọi giá trị optional — comment out hoặc xóa = dùng default trong code.
+# Không cần API key: AI từ CLI/IDE đọc bundle qua Skill để học site mới.
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -54,29 +54,16 @@ init_stagger = 2.0
 empty_backoff_schedule = [60, 120, 300]
 
 
-# ── Learning Phase ───────────────────────────────────────────────────────────
+# ── Learning Phase (Skill Collect) ───────────────────────────────────────────
 [learning]
-# Số chapter mẫu fetch lúc học domain mới
-chapters = 10
+# Số chapter mẫu thu thập lúc chạy `gogetnovel collect`
+samples = 5
 
 # Min char content để chapter được tính là valid trong learning
 min_content = 300
 
-# Profile cũ hơn N ngày → tự động re-learn
+# Profile cũ hơn N ngày → cảnh báo hết hạn khi chạy
 profile_max_age_days = 30
-
-
-# ── AI / Gemini ──────────────────────────────────────────────────────────────
-[ai]
-# Model mặc định & fallback (không dùng bản lite cho structured output)
-model = "gemini-3.8-flash"
-fallback_model = "gemini-2.5-flash"
-
-# Max requests per minute (rate limit token bucket)
-max_rpm = 10
-
-# Jitter range (seconds) giữa AI calls — [min, max]
-jitter = [0.5, 2.0]
 
 
 # ── HTTP ─────────────────────────────────────────────────────────────────────
@@ -93,22 +80,12 @@ content_ratio  = 1.5    # Tăng = ít false positive (chỉ flag site thật s�
 min_diff_chars = 500    # Giảm = aggressive hơn
 
 
-# ── EPUB Analyzer (v2.0.0) ───────────────────────────────────────────────────
-# Cách phân tích cấu trúc EPUB để chia chapter + classify front/back matter.
-#   "rules" : Mặc định ưu tiên Rule-based (TOC + gộp trang divider Part/Book;
-#             không TOC → tách theo pattern TXT). Nhanh, ổn định với mọi kích cỡ.
-#   "ai"    : Dùng AI sinh quy tắc regex/keywords khi rule-based kém tin cậy,
-#             kèm kiểm chứng tự động (cached SHA256 trong data/epub_analyses.json).
-[epub]
-analyzer = "ai"
-
-
 # ── Paths ────────────────────────────────────────────────────────────────────
 # Đường dẫn relative tới project root.
 [paths]
 data_dir       = "data"
+learn_cache_dir = "data/learn_cache"
 output_dir     = "Vault/Novels"
 progress_dir   = "progress"
 links_file     = "Vault/_Scraper/links.md"
-epub_inbox_dir = "Vault/_Scraper/epub_inbox"
 issues_file    = "Vault/_Scraper/issues.md"

@@ -1,4 +1,4 @@
-"""Unit tests cho cao_text.html.filter (prepare_soup).
+"""Unit tests cho gogetnovel.html.filter (prepare_soup).
 
 Kiểm tra đầy đủ các layer lọc DOM:
   - Layer 1: Xóa script, style, noscript, iframe
@@ -9,7 +9,7 @@ Kiểm tra đầy đủ các layer lọc DOM:
 """
 from __future__ import annotations
 
-from cao_text.html.filter import KNOWN_NOISE_SELECTORS, prepare_soup
+from gogetnovel.html.filter import KNOWN_NOISE_SELECTORS, prepare_soup
 
 
 def test_prepare_soup_empty_html() -> None:

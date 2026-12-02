@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 from bs4 import BeautifulSoup
 
-from cao_text.learn.verify import (
+from gogetnovel.learn.verify import (
     verify_site_profile,
     verify_v1,
     verify_v2,

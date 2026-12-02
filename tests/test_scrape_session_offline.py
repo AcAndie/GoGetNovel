@@ -16,9 +16,9 @@ from typing import Any
 
 import pytest
 
-from cao_text.models import RunConfig, SiteProfile
-from cao_text.storage import ProfileStore, ProgressStore
-from cao_text.web.session import ScrapeSession
+from gogetnovel.models import RunConfig, SiteProfile
+from gogetnovel.storage import ProfileStore, ProgressStore
+from gogetnovel.web.session import ScrapeSession
 
 _SAMPLE_PROSE = """
 The ancient towers of the ruined citadel reached toward the overcast sky like weathered fingers of stone.

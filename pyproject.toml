@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "cao-text"
-version = "2.0.0"
-description = "Công cụ chuẩn hóa nội dung tiểu thuyết từ web, EPUB, TXT sang Obsidian/translate/raw."
+name = "gogetnovel"
+version = "3.0.0"
+description = "GoGetNovel — Hybrid AI-Skill + CLI tool for scraping and normalizing web novels."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -14,9 +14,6 @@ dependencies = [
     "lxml>=5.0.0",
     "playwright>=1.44.0",
     "playwright-stealth>=1.0.6",
-    "google-genai>=1.0.0",
-    "ebooklib>=0.18",
-    "python-dotenv>=1.0.0",
     "pydantic>=2.0.0",
 ]
 
@@ -28,14 +25,11 @@ dev = [
 ]
 
 [project.scripts]
-cao-text = "cao_text.cli:main"
+gogetnovel = "gogetnovel.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["cao_text*"]
-
-[tool.setuptools.package-data]
-cao_text = ["files/*.json"]
+include = ["gogetnovel*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -46,17 +40,6 @@ asyncio_mode = "auto"
 target-version = "py311"
 line-length = 120
 src = ["src", "tests", "tools"]
-extend-exclude = [
-    "src/ai",
-    "src/core",
-    "src/ingest",
-    "src/learning",
-    "src/pipeline",
-    "src/tools",
-    "src/utils",
-    "src/writers",
-    "src/config.py",
-]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]

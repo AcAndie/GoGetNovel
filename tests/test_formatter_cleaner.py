@@ -1,4 +1,4 @@
-"""Unit tests cho cao_text.html.formatter và cao_text.html.cleaner.
+"""Unit tests cho gogetnovel.html.formatter và gogetnovel.html.cleaner.
 
 Kiểm tra:
   - MarkdownFormatter (headings, bold/italic, tables, dl, images, escape)
@@ -11,17 +11,17 @@ from __future__ import annotations
 
 from bs4 import BeautifulSoup
 
-from cao_text.html.cleaner import (
+from gogetnovel.html.cleaner import (
     clean_extracted_content,
     strip_duplicate_title_header,
     strip_nav_edges,
 )
-from cao_text.html.formatter import (
+from gogetnovel.html.formatter import (
     MarkdownFormatter,
     extract_plain_text,
     resolve_image_url,
 )
-from cao_text.models import FormattingRules
+from gogetnovel.models import FormattingRules
 
 # ── MarkdownFormatter Tests ───────────────────────────────────────────────────
 

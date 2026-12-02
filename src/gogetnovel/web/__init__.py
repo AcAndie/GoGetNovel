@@ -1,0 +1,68 @@
+"""gogetnovel.web — Điều phối và vòng lặp cào web tự động (0 AI API)."""
+from __future__ import annotations
+
+from gogetnovel.web.runner import (
+    ProfileMissingError,
+    apply_relearn,
+    close_pools,
+    is_valid_url,
+    normalize_domain,
+    parse_links,
+    run_novel_task,
+    run_web_tasks,
+    silence_windows_transport_errors,
+)
+from gogetnovel.web.session import (
+    EMPTY_BACKOFF_SCHEDULE,
+    MAX_CHAPTERS,
+    MAX_CONSECUTIVE_ERRORS,
+    MAX_CONSECUTIVE_TIMEOUTS,
+    MAX_EMPTY_STREAK,
+    TIMEOUT_BACKOFF_BASE,
+    Outcome,
+    ScrapeSession,
+    StepResult,
+    is_junk_page,
+    make_fingerprint,
+)
+from gogetnovel.web.start import (
+    MIN_CACHE_CONFIDENCE,
+    ClassificationStore,
+    build_story_id_regex,
+    classify_url,
+    extract_story_title,
+    is_chapter_url,
+    resolve_start_url,
+    story_id_ok,
+)
+
+__all__ = [
+    "ClassificationStore",
+    "EMPTY_BACKOFF_SCHEDULE",
+    "MAX_CHAPTERS",
+    "MAX_CONSECUTIVE_ERRORS",
+    "MAX_CONSECUTIVE_TIMEOUTS",
+    "MAX_EMPTY_STREAK",
+    "MIN_CACHE_CONFIDENCE",
+    "Outcome",
+    "ProfileMissingError",
+    "ScrapeSession",
+    "StepResult",
+    "TIMEOUT_BACKOFF_BASE",
+    "apply_relearn",
+    "build_story_id_regex",
+    "classify_url",
+    "close_pools",
+    "extract_story_title",
+    "is_chapter_url",
+    "is_junk_page",
+    "is_valid_url",
+    "make_fingerprint",
+    "normalize_domain",
+    "parse_links",
+    "resolve_start_url",
+    "run_novel_task",
+    "run_web_tasks",
+    "silence_windows_transport_errors",
+    "story_id_ok",
+]

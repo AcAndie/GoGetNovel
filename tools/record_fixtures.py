@@ -31,10 +31,10 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from bs4 import BeautifulSoup  # noqa: E402
 
-from cao_text.extract.nav import find_next_url  # noqa: E402
-from cao_text.net.browser import PlaywrightPool  # noqa: E402
-from cao_text.net.http import DomainSessionPool, fetch_page, get_delay  # noqa: E402
-from cao_text.storage import ProfileStore  # noqa: E402
+from gogetnovel.extract.nav import find_next_url  # noqa: E402
+from gogetnovel.net.browser import PlaywrightPool  # noqa: E402
+from gogetnovel.net.http import DomainSessionPool, fetch_page, get_delay  # noqa: E402
+from gogetnovel.storage import ProfileStore  # noqa: E402
 
 logger = logging.getLogger(__name__)
 

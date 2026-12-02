@@ -1,4 +1,4 @@
-"""tests/test_writers.py — Unit test cho package cao_text.writers.
+"""tests/test_writers.py — Unit test cho package gogetnovel.writers.
 
 Kiểm tra:
   - ObsidianWriter: định dạng tên file, frontmatter, paragraph indentation, failed_images.
@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from cao_text.models import CleanedChapter, ImageRef, RunConfig
-from cao_text.writers import (
+from gogetnovel.models import CleanedChapter, ImageRef, RunConfig
+from gogetnovel.writers import (
     INDEX_FILENAME,
     ObsidianWriter,
     RawWriter,

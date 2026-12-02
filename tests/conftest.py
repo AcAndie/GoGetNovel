@@ -54,7 +54,7 @@ def _isolate_ads_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     chép bản sao sang tmp_path để AdsFilter đọc đúng dữ liệu gốc nhưng mọi
     lệnh save() trong lúc test chỉ ghi vào file tạm, không làm bẩn dữ liệu user.
     """
-    from cao_text.settings import Settings
+    from gogetnovel.settings import Settings
 
     real_ads = PROJECT_ROOT / "data" / "ads_keywords.json"
     tmp_ads = tmp_path / "ads_keywords.json"
@@ -64,6 +64,8 @@ def _isolate_ads_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         tmp_ads.write_text("{}\n", encoding="utf-8")
 
     monkeypatch.setattr(Settings, "ads_db_file", property(lambda self: str(tmp_ads)))
+    tmp_cls = tmp_path / "url_classifications.json"
+    monkeypatch.setattr(Settings, "url_classifications_file", property(lambda self: str(tmp_cls)))
 
 
 def format_diff(actual: str, expected: str, fromfile: str = "actual", tofile: str = "expected", max_lines: int = 40) -> str:

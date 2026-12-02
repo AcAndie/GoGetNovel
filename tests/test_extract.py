@@ -1,4 +1,4 @@
-"""Unit tests cho cao_text.extract (content, title, nav, validate, page.process_page).
+"""Unit tests cho gogetnovel.extract (content, title, nav, validate, page.process_page).
 
 Chạy hoàn toàn OFFLINE 100% bằng dữ liệu HTML mẫu.
 """
@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from bs4 import BeautifulSoup
 
-from cao_text.extract import (
+from gogetnovel.extract import (
     PageResult,
     detect_page_type,
     extract_content,
@@ -15,7 +15,7 @@ from cao_text.extract import (
     process_page,
     validate_content,
 )
-from cao_text.models import SiteProfile
+from gogetnovel.models import SiteProfile
 
 # ── Content Extraction Tests ──────────────────────────────────────────────────
 

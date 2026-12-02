@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from cao_text.models import SiteProfile, StoryState
-from cao_text.storage import (
+from gogetnovel.models import SiteProfile, StoryState
+from gogetnovel.storage import (
     ProfileStore,
     ProgressStore,
     async_atomic_write_json,
@@ -76,7 +76,7 @@ async def test_async_atomic_write_cleans_tmp_on_cancellation(tmp_path: Path, mon
         tmp_file.write_text("Dở dang...", encoding="utf-8")
         raise asyncio.CancelledError()
 
-    monkeypatch.setattr("cao_text.storage.atomic_write_text", _slow_write)
+    monkeypatch.setattr("gogetnovel.storage.atomic_write_text", _slow_write)
 
     with pytest.raises(asyncio.CancelledError):
         await async_atomic_write_text(target_file, "Dữ liệu mới")

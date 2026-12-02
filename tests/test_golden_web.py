@@ -1,5 +1,5 @@
 """
-tests/test_golden_web.py — Kiểm tra hàm thuần process_page của package mới cao_text
+tests/test_golden_web.py — Kiểm tra hàm thuần process_page của package mới gogetnovel
 so với golden baselines v1 (fixtures_local/web).
 """
 from __future__ import annotations
@@ -10,11 +10,11 @@ from typing import Any
 
 import pytest
 
-from cao_text.extract.page import process_page
-from cao_text.models import SiteProfile
 from conftest import (
     assert_json_extract_match,
 )
+from gogetnovel.extract.page import process_page
+from gogetnovel.models import SiteProfile
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES_LOCAL_ROOT = PROJECT_ROOT / "tests" / "fixtures_local"

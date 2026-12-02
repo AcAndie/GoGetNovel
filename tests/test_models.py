@@ -1,19 +1,15 @@
 from __future__ import annotations
 
-import json
-from pathlib import Path
-
-from cao_text.models import (
+from gogetnovel.models import (
     CleanedChapter,
     FormattingRules,
     ImageRef,
+    PageClassification,
     RunConfig,
     SiteProfile,
     StoryState,
 )
-from cao_text.settings import Settings
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from gogetnovel.settings import Settings
 
 
 def test_site_profile_defaults_and_roundtrip() -> None:
@@ -36,20 +32,8 @@ def test_site_profile_defaults_and_roundtrip() -> None:
     assert reloaded.content_selector == profile.content_selector
 
 
-def test_site_profile_loads_legacy_v2_profiles() -> None:
-    """Kiểm tra SiteProfile nạp mượt mà profile trong data/site_profiles.json và phát hiện v2 cần học lại."""
-    profiles_file = PROJECT_ROOT / "data" / "site_profiles.json"
-    if profiles_file.exists():
-        raw_data = json.loads(profiles_file.read_text(encoding="utf-8"))
-        for domain, raw_profile in raw_data.items():
-            profile = SiteProfile.model_validate(raw_profile)
-            assert profile.domain == domain
-            assert profile.content_selector is not None
-            assert profile.formatting_rules.bold_italic is True
-            assert profile.profile_version == 3
-            assert profile.is_usable() is True
-
-    # Profile v2 cũ phải có is_usable() == False để buộc học lại lên v3
+def test_site_profile_v2_not_usable() -> None:
+    """Profile v2 cũ phải có is_usable() == False để buộc học lại lên v3."""
     legacy_v2 = SiteProfile.model_validate({
         "domain": "legacy.com",
         "confidence": 0.95,
@@ -58,6 +42,22 @@ def test_site_profile_loads_legacy_v2_profiles() -> None:
     })
     assert legacy_v2.profile_version == 2
     assert legacy_v2.is_usable() is False
+
+
+def test_page_classification_roundtrip() -> None:
+    """Kiểm tra PageClassification model."""
+    cls_obj = PageClassification(
+        page_type="index",
+        story_title="Test Novel",
+        first_chapter_url="https://example.com/ch1",
+        confidence=0.9,
+        reasoning="Start button found",
+    )
+    dumped = cls_obj.model_dump()
+    restored = PageClassification.model_validate(dumped)
+    assert restored.page_type == "index"
+    assert restored.first_chapter_url == "https://example.com/ch1"
+    assert restored.confidence == 0.9
 
 
 def test_story_state_lifecycle() -> None:
@@ -82,8 +82,7 @@ def test_story_state_lifecycle() -> None:
 
 
 def test_run_config_mode_defaults() -> None:
-    """Kiểm tra RunConfig tự động suy ra các cờ theo đúng §1 AGENTS.md."""
-    # Obsidian mode
+    """Kiểm tra RunConfig tự động suy ra các cờ theo Output Mode."""
     cfg_obs = RunConfig.create_for_mode("obsidian", "out_obs")
     assert cfg_obs.output_mode == "obsidian"
     assert cfg_obs.download_images is True
@@ -91,14 +90,12 @@ def test_run_config_mode_defaults() -> None:
     assert cfg_obs.fetch_metadata is True
     assert cfg_obs.output_dir == "out_obs"
 
-    # Translate mode
     cfg_trans = RunConfig.create_for_mode("translate", "out_trans")
     assert cfg_trans.output_mode == "translate"
     assert cfg_trans.download_images is False
     assert cfg_trans.image_placeholder is True
     assert cfg_trans.fetch_metadata is False
 
-    # Raw mode
     cfg_raw = RunConfig.create_for_mode("raw", "out_raw")
     assert cfg_raw.output_mode == "raw"
     assert cfg_raw.download_images is False
@@ -111,12 +108,14 @@ def test_run_config_from_settings() -> None:
     settings = Settings()
     settings.output.mode = "translate"
     settings.paths.output_dir = "custom_vault"
+    settings.scraper.max_chapters = 123
 
     cfg = RunConfig.from_settings(settings)
     assert cfg.output_mode == "translate"
     assert cfg.output_dir == "custom_vault"
     assert cfg.image_placeholder is True
     assert cfg.download_images is False
+    assert cfg.max_chapters == 123
 
 
 def test_cleaned_chapter_and_image_ref() -> None:

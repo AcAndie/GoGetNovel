@@ -1,241 +1,242 @@
-"""tests/test_cli.py — Kiểm thử giao diện dòng lệnh CLI và EPUB inbox (Task 7.1 & 7.2)."""
+"""tests/test_cli.py — Kiểm thử toàn diện CLI đa lệnh con của GoGetNovel v3 (offline 100%)."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from unittest.mock import patch
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from cao_text.cli import (
-    apply_cli_overrides,
-    async_main,
-    build_parser,
-    format_elapsed,
-    main,
-    run_bulk_relearn,
-)
-from cao_text.files.inbox import (
-    load_manifest,
-    mark_processed,
-    process_epub_inbox,
-    scan_inbox,
-    sha256_file,
-)
-from cao_text.models import SiteProfile
-from cao_text.settings import get_settings
-from cao_text.storage import ProfileStore
-from cao_text.writers.nav_injector import heal_missing_indexes
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-FIXTURES_ROOT = PROJECT_ROOT / "tests" / "fixtures"
+import gogetnovel
+from gogetnovel.cli import main, normalize_argv
+from gogetnovel.models import SiteProfile, StoryState
+from gogetnovel.settings import Settings, set_settings
+from gogetnovel.storage import ProfileStore, ProgressStore
+from gogetnovel.web.runner import ProfileMissingError
 
 
-# ── 1. Parser & CLI Overrides Tests (Task 7.2) ────────────────────────────────
-
-def test_build_parser_options() -> None:
-    parser = build_parser()
-    args = parser.parse_args([
-        "my_links.md",
-        "--output-mode", "translate",
-        "--output-dir", "custom_out",
-        "--max-pw-instances", "4",
-        "--per-host-concurrency", "5",
-        "--fast-learning",
-        "--no-validation",
-        "--bulk-relearn",
-        "--pattern", "royalroad",
-        "--apply",
-    ])
-    assert args.input == "my_links.md"
-    assert args.output_mode == "translate"
-    assert args.output_dir == "custom_out"
-    assert args.max_pw_instances == 4
-    assert args.per_host_concurrency == 5
-    assert args.fast_learning is True
-    assert args.no_validation is True
-    assert args.bulk_relearn is True
-    assert args.pattern == "royalroad"
-    assert args.apply is True
+@pytest.fixture(autouse=True)
+def _reset_settings_singleton() -> Any:
+    set_settings(None)
+    yield
+    set_settings(None)
 
 
-def test_apply_cli_overrides() -> None:
-    parser = build_parser()
-    args = parser.parse_args([
-        "--output-mode", "raw",
-        "--output-dir", "test_vault",
-        "--max-pw-instances", "3",
-        "--per-host-concurrency", "2",
-        "--fast-learning",
-        "--no-validation",
-    ])
-    settings = get_settings()
-    apply_cli_overrides(args, settings)
-
-    assert settings.output.mode == "raw"
-    assert settings.paths.output_dir == "test_vault"
-    assert settings.scraper.playwright_concurrency == 3
-    assert settings.scraper.per_host_concurrency == 2
-    assert settings.learning.fast_learning is True
-    assert settings.learning.no_validation is True
+def _setup_test_settings(tmp_path: Path) -> Settings:
+    cfg = Settings()
+    cfg.paths.data_dir = str(tmp_path / "data")
+    cfg.paths.learn_cache_dir = str(tmp_path / "data" / "learn_cache")
+    cfg.paths.output_dir = str(tmp_path / "output")
+    cfg.output.dir = str(tmp_path / "output")
+    cfg.paths.progress_dir = str(tmp_path / "progress")
+    cfg.paths.links_file = str(tmp_path / "links.md")
+    cfg.paths.issues_file = str(tmp_path / "issues.md")
+    set_settings(cfg)
+    return cfg
 
 
-def test_format_elapsed() -> None:
-    assert format_elapsed(45) == "00:00:45"
-    assert format_elapsed(125) == "00:02:05"
-    assert format_elapsed(3665) == "01:01:05"
+def test_version_and_help(capsys: pytest.CaptureFixture[str]) -> None:
+    """Kiểm tra --version và --help cho GoGetNovel v3."""
+    assert gogetnovel.__version__ == "3.0.0"
 
-
-# ── 2. Bulk Relearn Tests (Task 7.2) ──────────────────────────────────────────
-
-@pytest.mark.asyncio
-async def test_bulk_relearn_dry_run_and_apply(tmp_path: Path) -> None:
-    profiles_file = tmp_path / "site_profiles.json"
-    store = ProfileStore(profiles_file)
-
-    p1 = SiteProfile(domain="royalroad.com", content_selector="div.chapter-inner")
-    p2 = SiteProfile(domain="webnovel.com", content_selector="div.cha-words")
-    p3 = SiteProfile(domain="69shuba.cx", content_selector="div.txtnav")
-    await store.save(p1)
-    await store.save(p2)
-    await store.save(p3)
-
-    # 1. Dry run: không xóa gì
-    ret = await run_bulk_relearn(pattern="royalroad", apply=False, profile_store=store)
-    assert ret == 0
-    assert await store.get("royalroad.com") is not None
-
-    # 2. Apply nhưng gõ sai xác nhận
-    with patch("builtins.input", return_value="sai_xac_nhan"):
-        ret_fail = await run_bulk_relearn(pattern="royalroad", apply=True, profile_store=store)
-        assert ret_fail == 1
-        assert await store.get("royalroad.com") is not None
-
-    # 3. Apply với xác nhận chính xác
-    with patch("builtins.input", return_value="delete 1 profiles"):
-        ret_ok = await run_bulk_relearn(pattern="royalroad", apply=True, profile_store=store)
-        assert ret_ok == 0
-        assert await store.get("royalroad.com") is None
-        assert await store.get("webnovel.com") is not None
-
-
-# ── 3. EPUB Inbox Tests (Task 7.1) ────────────────────────────────────────────
-
-def test_sha256_file_and_manifest(tmp_path: Path) -> None:
-    sample_file = tmp_path / "test.epub"
-    sample_file.write_bytes(b"epub sample binary content")
-
-    h = sha256_file(sample_file)
-    assert len(h) == 64
-
-    manifest_file = tmp_path / "processed_epubs.json"
-    assert load_manifest(manifest_file) == {}
-
-    mark_processed(
-        file_hash=h,
-        filename="test.epub",
-        slug="test_epub",
-        chapters=10,
-        manifest_path=manifest_file,
-    )
-
-    loaded = load_manifest(manifest_file)
-    assert h in loaded
-    assert loaded[h]["filename"] == "test.epub"
-    assert loaded[h]["chapters"] == 10
-
-
-@pytest.mark.asyncio
-async def test_process_epub_inbox_workflow(tmp_path: Path) -> None:
-    inbox_dir = tmp_path / "inbox"
-    inbox_dir.mkdir(parents=True, exist_ok=True)
-    manifest_file = tmp_path / "processed_epubs.json"
-    out_dir = tmp_path / "out"
-
-    # Chép 1 file fixture vào inbox
-    fixture_epub = FIXTURES_ROOT / "epub" / "sample_with_toc.epub"
-    assert fixture_epub.exists()
-    dest_epub = inbox_dir / "my_story.epub"
-    dest_epub.write_bytes(fixture_epub.read_bytes())
-
-    todo, skipped = scan_inbox(inbox_dir=inbox_dir, manifest_path=manifest_file)
-    assert len(todo) == 1
-    assert len(skipped) == 0
-
-    # Chạy xử lý inbox
-    from cao_text.models import RunConfig
-    cfg = RunConfig.create_for_mode("raw", output_dir=out_dir)
-
-    n_processed = await process_epub_inbox(
-        inbox_dir=inbox_dir,
-        manifest_path=manifest_file,
-        run_config=cfg,
-    )
-    assert n_processed == 1
-
-    # Quét lại lần 2: file đã xử lý phải nằm trong danh sách skipped
-    todo_2, skipped_2 = scan_inbox(inbox_dir=inbox_dir, manifest_path=manifest_file)
-    assert len(todo_2) == 0
-    assert len(skipped_2) == 1
-
-
-# ── 4. Dispatch Input Tests (Task 7.1) ────────────────────────────────────────
-
-@pytest.mark.asyncio
-async def test_cli_dispatch_epub_single(tmp_path: Path) -> None:
-    epub_path = FIXTURES_ROOT / "epub" / "sample_with_toc.epub"
-    out_dir = tmp_path / "vault"
-
-    code = await async_main([str(epub_path), "--output-mode", "raw", "--output-dir", str(out_dir)])
-    assert code == 0
-
-    subdirs = [p for p in out_dir.iterdir() if p.is_dir()]
-    assert len(subdirs) == 1
-    files = list(subdirs[0].glob("*.txt"))
-    assert len(files) >= 2
-
-
-@pytest.mark.asyncio
-async def test_cli_dispatch_txt_single(tmp_path: Path) -> None:
-    txt_path = FIXTURES_ROOT / "txt" / "vn_chuong_sample.txt"
-    out_dir = tmp_path / "vault"
-
-    code = await async_main([str(txt_path), "--output-mode", "raw", "--output-dir", str(out_dir)])
-    assert code == 0
-
-    subdirs = [p for p in out_dir.iterdir() if p.is_dir()]
-    assert len(subdirs) == 1
-    files = list(subdirs[0].glob("*.txt"))
-    assert len(files) == 3
-
-
-@pytest.mark.asyncio
-async def test_cli_missing_input_file(tmp_path: Path) -> None:
-    code = await async_main([str(tmp_path / "khong_ton_tai.md")])
-    assert code == 1
-
-
-# ── 5. Index Auto-Heal Test (§6.1) ────────────────────────────────────────────
-
-@pytest.mark.asyncio
-async def test_heal_missing_indexes_on_startup(tmp_path: Path) -> None:
-    output_root = tmp_path / "output_vault"
-    story_dir = output_root / "Tien_Nghich"
-    story_dir.mkdir(parents=True, exist_ok=True)
-
-    # Giả lập 2 file chương .md tồn tại nhưng chưa có 0000_Index.md (do Ctrl+C ngắt quãng)
-    (story_dir / "0001_Chuong_1.md").write_text("# Chương 1\nNội dung...", encoding="utf-8")
-    (story_dir / "0002_Chuong_2.md").write_text("# Chương 2\nNội dung...", encoding="utf-8")
-
-    index_file = story_dir / "0000_Index.md"
-    assert not index_file.exists()
-
-    healed_count = await heal_missing_indexes(output_root)
-    assert healed_count >= 1
-    assert index_file.exists()
-    assert "Tien Nghich" in index_file.read_text(encoding="utf-8")
-
-
-def test_main_entry_help() -> None:
-    with pytest.raises(SystemExit) as exc:
+    with pytest.raises(SystemExit) as exc_help:
         main(["--help"])
-    assert exc.value.code == 0
+    assert exc_help.value.code == 0
+    out_help = capsys.readouterr().out
+    assert "gogetnovel" in out_help
+    assert "collect" in out_help
+    assert "test" in out_help
+    assert "save" in out_help
+    assert "run" in out_help
+
+    with pytest.raises(SystemExit) as exc_ver:
+        main(["--version"])
+    assert exc_ver.value.code == 0
+    assert "3.0.0" in capsys.readouterr().out
+
+
+def test_normalize_argv_defaults_to_run() -> None:
+    """Khi bỏ trống hoặc truyền file/URL/cờ không phải subcommand -> tự thêm 'run'."""
+    assert normalize_argv([]) == ["run"]
+    assert normalize_argv(["--output-mode", "translate"]) == ["run", "--output-mode", "translate"]
+    assert normalize_argv(["links.md"]) == ["run", "links.md"]
+    assert normalize_argv(["https://example.com/ch1"]) == ["run", "https://example.com/ch1"]
+    assert normalize_argv(["collect", "https://example.com/ch1"]) == ["collect", "https://example.com/ch1"]
+    assert normalize_argv(["--help"]) == ["--help"]
+
+
+def test_cli_profiles_list_and_delete(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Kiểm tra lệnh `profiles --json` và `profiles --delete`."""
+    cfg = _setup_test_settings(tmp_path)
+    p_file = Path(cfg.profiles_file)
+    p_file.parent.mkdir(parents=True, exist_ok=True)
+    p_file.write_text(
+        json.dumps({
+            "royalroad.com": SiteProfile(
+                domain="royalroad.com",
+                content_selector="div.chapter-inner",
+                title_selector="h1",
+            ).model_dump(),
+        }),
+        encoding="utf-8",
+    )
+
+    rc = main(["profiles", "--json"])
+    assert rc == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["count"] == 1
+    assert data["profiles"][0]["domain"] == "royalroad.com"
+
+    rc_del = main(["profiles", "--delete", "www.royalroad.com", "--json"])
+    assert rc_del == 0
+    del_data = json.loads(capsys.readouterr().out)
+    assert del_data["deleted"] is True
+
+    rc_after = main(["profiles", "--json"])
+    assert rc_after == 0
+    assert json.loads(capsys.readouterr().out)["count"] == 0
+
+
+def test_cli_status_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Kiểm tra lệnh `status --json` báo cáo profiles, progress và issues."""
+    cfg = _setup_test_settings(tmp_path)
+    prog_story = Path(cfg.paths.progress_dir) / "example_story_123"
+    prog_story.mkdir(parents=True, exist_ok=True)
+    (prog_story / "state.json").write_text(
+        json.dumps({
+            "story_key": "example_story_123",
+            "start_url": "https://example.com/ch1",
+            "story_title": "Test Story",
+            "chapter_count": 12,
+            "completed": False,
+        }),
+        encoding="utf-8",
+    )
+    Path(cfg.paths.issues_file).write_text("# Issue Log\n\n- Sample warning\n", encoding="utf-8")
+
+    rc = main(["status", "--json"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["profiles_count"] == 0
+    assert payload["stories_count"] == 1
+    assert payload["stories"][0]["story_title"] == "Test Story"
+    assert payload["stories"][0]["chapter_count"] == 12
+    assert len(payload["issues_preview"]) == 2
+
+
+def test_cli_collect_test_save_roundtrip(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Kiểm tra trọn vẹn CLI `collect --json` -> viết draft -> `test --json` -> `save --json`."""
+    cfg = _setup_test_settings(tmp_path)
+
+    class MockPool:
+        def __init__(self, *a: Any, **kw: Any) -> None:
+            pass
+
+        def is_cf_domain(self, _d: str) -> bool:
+            return False
+
+        async def fetch(self, url: str, **kw: Any) -> tuple[int, str]:
+            idx = int(url.rsplit("-", 1)[-1])
+            nxt = f"https://example.org/story/ch-{idx + 1}" if idx < 4 else None
+            nxt_tag = f'<a class="next" href="{nxt}">Next</a>' if nxt else ""
+            prose = f"Long valid narrative prose for chapter {idx} exploring ancient ruins. " * 6
+            return (
+                200,
+                f"<html><head><title>Chapter {idx} | My Story</title></head><body>"
+                f'<h1 class="t">Chapter {idx}: Part {idx}</h1>'
+                f'<div class="c"><p>{prose}</p><p>Second prose paragraph in chapter {idx}.</p></div>'
+                f"{nxt_tag}</body></html>",
+            )
+
+        async def close_all(self) -> None:
+            pass
+
+    mock_pw = MagicMock()
+    mock_pw.fetch = AsyncMock(return_value=(200, ""))
+    mock_pw.close = AsyncMock()
+
+    with patch("gogetnovel.cli.DomainSessionPool", MockPool), \
+         patch("gogetnovel.cli.PlaywrightPool", return_value=mock_pw):
+        rc_collect = main(["collect", "https://example.org/story/ch-1", "--samples", "4", "--json"])
+
+    assert rc_collect == 0
+    bundle = json.loads(capsys.readouterr().out)
+    assert bundle["status"] == "ready"
+    assert bundle["sample_count"] == 4
+
+    draft_path = Path(bundle["draft_path"])
+    draft_path.write_text(
+        json.dumps({
+            "domain": "example.org",
+            "content_selector": "div.c",
+            "title_selector": "h1.t",
+            "next_selector": "a.next",
+            "nav_type": "selector",
+            "confidence": 0.95,
+        }),
+        encoding="utf-8",
+    )
+
+    rc_test = main(["test", "example.org", "--preview", "2", "--json"])
+    assert rc_test == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["passed"] is True
+    assert len(report["previews"]) == 2
+    assert Path(report["previews"][0]["preview_file"]).exists()
+
+    rc_save = main(["save", "example.org", "--json"])
+    assert rc_save == 0
+    saved = json.loads(capsys.readouterr().out)
+    assert saved["saved"] is True
+    assert Path(cfg.profiles_file).exists()
+
+
+def test_cli_run_single_url_and_missing_profile_report(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Kiểm tra `run <url>` và báo lỗi rõ ràng khi gặp ProfileMissingError."""
+    _setup_test_settings(tmp_path)
+
+    mock_pool = MagicMock()
+    mock_pool.close_all = AsyncMock()
+    mock_pw = MagicMock()
+    mock_pw.close = AsyncMock()
+
+    # 1. Chạy với 1 URL đơn lẻ thành công (mock run_web_tasks)
+    async def ok_tasks(urls: list[str], **kw: Any) -> list[StoryState]:
+        assert urls == ["https://known.com/ch-1"]
+        assert kw["run_config"].output_mode == "translate"
+        assert kw["run_config"].max_chapters == 5
+        return [StoryState(story_key="k", start_url=urls[0], chapter_count=2, completed=True)]
+
+    with patch("gogetnovel.cli.DomainSessionPool", return_value=mock_pool), \
+         patch("gogetnovel.cli.PlaywrightPool", return_value=mock_pw), \
+         patch("gogetnovel.cli.run_web_tasks", side_effect=ok_tasks):
+        rc_ok = main(["run", "https://known.com/ch-1", "--output-mode", "translate", "--max-chapters", "5"])
+    assert rc_ok == 0
+
+    # 2. Chạy links.md gặp ProfileMissingError -> trả về exit code 1 và in hướng dẫn `gogetnovel collect`
+    links_file = tmp_path / "links.md"
+    links_file.write_text("https://newsite.io/book/ch-1\n", encoding="utf-8")
+
+    async def missing_tasks(urls: list[str], **kw: Any) -> list[Exception]:
+        return [ProfileMissingError("newsite.io", urls[0])]
+
+    with patch("gogetnovel.cli.DomainSessionPool", return_value=mock_pool), \
+         patch("gogetnovel.cli.PlaywrightPool", return_value=mock_pw), \
+         patch("gogetnovel.cli.run_web_tasks", side_effect=missing_tasks):
+        rc_miss = main([str(links_file)])
+
+    assert rc_miss == 1
+    out_text = capsys.readouterr().out
+    assert "newsite.io" in out_text
+    assert "gogetnovel collect https://newsite.io/book/ch-1" in out_text
+
+
+def test_cli_run_missing_file_returns_1(tmp_path: Path) -> None:
+    _setup_test_settings(tmp_path)
+    assert main(["run", str(tmp_path / "non_existent.md")]) == 1
+    assert isinstance(ProfileStore(tmp_path / "data" / "site_profiles.json"), ProfileStore)
+    assert isinstance(ProgressStore(tmp_path / "progress"), ProgressStore)

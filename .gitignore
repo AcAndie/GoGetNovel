@@ -17,23 +17,23 @@ tests/golden_local/
 /smoke_test.txt
 /links_*.txt
 docs/test_data/
+
+# Runtime data & learn cache (generated locally, never committed)
 data/*
+data/learn_cache/
 !data/baselines/
 data/baselines/*
 !data/baselines/.gitkeep
-!data/txt_cases.json
 progress/
 issues.md
 
 # v1.0.10: input/ folder — user-managed inputs
 input/
 
-# v1.0.7: User config — copy from config.toml.example, per-user
+# User config — copy from config.toml.example, per-user
 config.toml
 
-# v1.0.29: in-repo Obsidian vault — runtime content + per-machine state.
-# Commit kept: Vault/.obsidian/{core-plugins,appearance,graph}.json,
-# Vault/_Scraper/README.md, Vault/.obsidianignore.
+# In-repo Obsidian vault — runtime content + per-machine state
 Vault/Novels/
 Vault/_Scraper/issues.md
 Vault/_Scraper/links.md

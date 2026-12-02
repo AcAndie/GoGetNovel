@@ -5,7 +5,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from cao_text.log import (
+from gogetnovel.log import (
     ISSUE_TYPES,
     IssueReporter,
     setup_logging,
@@ -18,7 +18,7 @@ def test_setup_logging_output() -> None:
     stream = io.StringIO()
     setup_logging(level=logging.INFO, verbose=False, stream=stream)
 
-    test_logger = logging.getLogger("test_cao_text")
+    test_logger = logging.getLogger("test_gogetnovel")
     test_logger.info("Test message [domain.com]")
 
     output = stream.getvalue()

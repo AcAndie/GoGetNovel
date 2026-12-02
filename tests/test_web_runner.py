@@ -1,4 +1,4 @@
-"""tests/test_web_runner.py — Unit test cho điều phối cào web song song, khóa learning, init_stagger và bảo vệ Ctrl+C (Task 5.5 + 5.6)."""
+"""tests/test_web_runner.py — Unit test cho điều phối cào web song song, ProfileMissingError và bảo vệ Ctrl+C."""
 from __future__ import annotations
 
 import asyncio
@@ -8,11 +8,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from cao_text.ai.schemas import PageClassificationOutput
-from cao_text.models import RunConfig, SiteProfile, StoryState
-from cao_text.storage import ProfileStore, ProgressStore
-from cao_text.web.runner import (
-    DomainLockManager,
+from gogetnovel.models import PageClassification, RunConfig, SiteProfile, StoryState
+from gogetnovel.storage import ProfileStore, ProgressStore
+from gogetnovel.web.runner import (
+    ProfileMissingError,
     apply_relearn,
     close_pools,
     is_valid_url,
@@ -22,8 +21,8 @@ from cao_text.web.runner import (
     run_web_tasks,
     silence_windows_transport_errors,
 )
-from cao_text.web.session import ScrapeSession
-from cao_text.writers.nav_injector import heal_missing_indexes
+from gogetnovel.web.session import ScrapeSession
+from gogetnovel.writers.nav_injector import heal_missing_indexes
 
 
 def test_normalize_domain() -> None:
@@ -64,7 +63,6 @@ def test_parse_links_text_and_file(tmp_path: Path) -> None:
     ]
     assert relearn == ["webnovel.com", "novelfire.net"]
 
-    # Test đọc từ file
     links_file = tmp_path / "links.md"
     links_file.write_text(content, encoding="utf-8")
     urls_f, relearn_f = parse_links(links_file)
@@ -92,18 +90,26 @@ async def test_apply_relearn(tmp_path: Path) -> None:
     assert await store.get("novelfire.net") is not None
 
 
-def test_domain_lock_manager() -> None:
-    mgr = DomainLockManager()
-    lock1 = mgr.get_lock("royalroad.com")
-    lock2 = mgr.get_lock("www.royalroad.com")
-    lock3 = mgr.get_lock("https://royalroad.com/fiction/1")
-    lock_other = mgr.get_lock("webnovel.com")
+@pytest.mark.asyncio
+async def test_run_novel_task_raises_profile_missing_error(tmp_path: Path) -> None:
+    """Khi domain chưa có profile v3 hợp lệ, raise ProfileMissingError rõ ràng."""
+    prof_store = ProfileStore(tmp_path / "site_profiles.json")
+    prog_store = ProgressStore(tmp_path / "progress")
 
-    # Cùng domain -> cùng 1 Lock instance
-    assert lock1 is lock2
-    assert lock2 is lock3
-    # Khác domain -> khác Lock instance
-    assert lock1 is not lock_other
+    with patch(
+        "gogetnovel.web.runner.resolve_start_url",
+        AsyncMock(side_effect=lambda u, **kw: (u, PageClassification(page_type="chapter"))),
+    ):
+        with pytest.raises(ProfileMissingError) as exc_info:
+            await run_novel_task(
+                "https://unlearned-site.com/novel/ch1",
+                pool=object(),
+                profile_store=prof_store,
+                progress_store=prog_store,
+            )
+
+    assert exc_info.value.domain == "unlearned-site.com"
+    assert "gogetnovel collect" in str(exc_info.value)
 
 
 @pytest.mark.asyncio
@@ -134,10 +140,10 @@ async def test_init_stagger_scheduling(tmp_path: Path) -> None:
             pass
 
         async def run(self) -> StoryState:
-            return StoryState(story_key="test", completed=True)
+            return StoryState(story_key="test", start_url="https://example.com/story1/ch1", completed=True)
 
-    with patch("cao_text.web.runner.ScrapeSession", FakeSession), \
-         patch("cao_text.web.runner.resolve_start_url", AsyncMock(side_effect=lambda u, **kw: (u, PageClassificationOutput(page_type="chapter")))):
+    with patch("gogetnovel.web.runner.ScrapeSession", FakeSession), \
+         patch("gogetnovel.web.runner.resolve_start_url", AsyncMock(side_effect=lambda u, **kw: (u, PageClassification(page_type="chapter")))):
         results = await run_web_tasks(
             urls,
             pool=object(),
@@ -148,64 +154,7 @@ async def test_init_stagger_scheduling(tmp_path: Path) -> None:
         )
 
     assert len(results) == 3
-    # delays ghi nhận: task 0 không sleep, task 1 sleep 1.5, task 2 sleep 3.0
     assert delays == [1.5, 3.0]
-
-
-@pytest.mark.asyncio
-async def test_sequential_learning_lock_same_domain(tmp_path: Path) -> None:
-    """Xác nhận 2 truyện cùng domain chưa có profile: chỉ học 1 lần duy nhất."""
-    prof_store = ProfileStore(tmp_path / "site_profiles.json")
-    prog_store = ProgressStore(tmp_path / "progress")
-    learn_calls = 0
-
-    class FakeLearningResult:
-        def __init__(self) -> None:
-            self.profile = SiteProfile(
-                domain="example.org",
-                profile_version=3,
-                content_selector="div.chapter-content",
-                title_selector="h1",
-            )
-            self.verification = None
-
-    async def fake_learn_site(*args: Any, **kwargs: Any) -> FakeLearningResult:
-        nonlocal learn_calls
-        learn_calls += 1
-        # Giả lập học mất 0.05s
-        await asyncio.sleep(0.05)
-        res = FakeLearningResult()
-        # Lưu vào store
-        await prof_store.save(res.profile)
-        return res
-
-    class FakeSession:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            pass
-
-        async def run(self) -> StoryState:
-            return StoryState(story_key="test", completed=True)
-
-    urls = [
-        "https://example.org/novel1/1",
-        "https://example.org/novel2/1",
-    ]
-
-    with patch("cao_text.web.runner.learn_site", side_effect=fake_learn_site), \
-         patch("cao_text.web.runner.ScrapeSession", FakeSession), \
-         patch("cao_text.web.runner.resolve_start_url", AsyncMock(side_effect=lambda u, **kw: (u, PageClassificationOutput(page_type="chapter")))):
-        results = await run_web_tasks(
-            urls,
-            pool=object(),
-            profile_store=prof_store,
-            progress_store=prog_store,
-            ai_provider=object(),  # Fake LLMProvider
-            init_stagger=0.0,
-        )
-
-    assert len(results) == 2
-    # Chỉ gọi learn_site ĐÚNG 1 LẦN cho cả 2 truyện cùng domain!
-    assert learn_calls == 1
 
 
 @pytest.mark.asyncio
@@ -220,7 +169,6 @@ async def test_run_novel_task_full_flow(tmp_path: Path) -> None:
     await prof_store.save(profile)
     prog_store = ProgressStore(tmp_path / "progress")
 
-    # Đoạn văn phong phú > 300 ký tự để process_page nhận diện là văn xuôi hợp lệ
     html = """
     <html><body>
       <h1 class="font-white">Chapter 1: The Beginning</h1>
@@ -274,9 +222,6 @@ async def test_run_web_tasks_cancelled(tmp_path: Path) -> None:
         )
 
 
-# ── Task 5.6: Test bộ lọc Windows, đóng pool và Index Auto-Heal ───────────────
-
-
 def test_silence_windows_transport_errors() -> None:
     """Kiểm tra handler bắt lỗi transport/pipe trên Windows mà không làm crash."""
     loop = asyncio.new_event_loop()
@@ -292,7 +237,6 @@ def test_silence_windows_transport_errors() -> None:
         active_handler = loop.get_exception_handler()
         assert active_handler is not None
 
-        # 1. Lỗi transport/pipe -> bị lọc bỏ (không delegate)
         pipe_context = {
             "message": "Fatal write error on pipe transport",
             "exception": RuntimeError("I/O operation on closed pipe"),
@@ -300,7 +244,6 @@ def test_silence_windows_transport_errors() -> None:
         active_handler(loop, pipe_context)
         assert len(delegated) == 0
 
-        # 2. Lỗi thực sự -> được delegate bình thường
         real_context = {
             "message": "Real unhandled error",
             "exception": ValueError("critical failure"),
@@ -314,16 +257,13 @@ def test_silence_windows_transport_errors() -> None:
 
 @pytest.mark.asyncio
 async def test_close_pools_normal_and_timeout() -> None:
-    """Xác nhận đóng pool an toàn và không treo khi timeout."""
     pool = AsyncMock()
     pw_pool = AsyncMock()
 
-    # 1. Đóng bình thường
     await close_pools(pool, pw_pool, timeout=2.0)
     pool.close_all.assert_awaited_once()
     pw_pool.close.assert_awaited_once()
 
-    # 2. Đóng bị treo (giả lập await vô tận) -> thoát an toàn sau timeout
     hanging_pool = AsyncMock()
 
     async def hanging_close() -> None:
@@ -335,7 +275,6 @@ async def test_close_pools_normal_and_timeout() -> None:
 
 @pytest.mark.asyncio
 async def test_run_web_tasks_ctrl_c_and_pool_cleanup(tmp_path: Path) -> None:
-    """Khi bị Ctrl+C: re-raise CancelledError và vẫn đóng pools trong finally."""
     prof_store = ProfileStore(tmp_path / "site_profiles.json")
     pool = AsyncMock()
     pool.is_cf_domain = lambda _d: False
@@ -355,37 +294,31 @@ async def test_run_web_tasks_ctrl_c_and_pool_cleanup(tmp_path: Path) -> None:
             close_pools_on_finish=True,
         )
 
-    # Đảm bảo pool được đóng ngay cả khi tác vụ bị cancel
     pool.close_all.assert_awaited_once()
     pw_pool.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_heal_missing_indexes(tmp_path: Path) -> None:
-    """Khắc phục hệ quả Ctrl+C: tự động regenerate 0000_Index.md bị thiếu."""
     novels_dir = tmp_path / "Novels"
     novels_dir.mkdir()
 
-    # Folder 1: Có chapter nhưng thiếu Index
     story1 = novels_dir / "Story_One"
     story1.mkdir()
     (story1 / "0001_Chap_1.md").write_text("---\ntitle: Chap 1\n---\nNội dung chương 1", encoding="utf-8")
     (story1 / "0002_Chap_2.md").write_text("---\ntitle: Chap 2\n---\nNội dung chương 2", encoding="utf-8")
 
-    # Folder 2: Đã có Index
     story2 = novels_dir / "Story_Two"
     story2.mkdir()
     (story2 / "0001_Chap_1.md").write_text("---\ntitle: Chap 1\n---\nNội dung", encoding="utf-8")
     (story2 / "0000_Index.md").write_text("# Existing Index", encoding="utf-8")
 
-    # Folder 3: Folder rỗng không có chương
     story3 = novels_dir / "Empty_Story"
     story3.mkdir()
 
     healed_count = await heal_missing_indexes(novels_dir)
     assert healed_count == 1
 
-    # Story 1 đã được tạo index
     idx1 = story1 / "0000_Index.md"
     assert idx1.exists()
     content1 = idx1.read_text(encoding="utf-8")
@@ -393,14 +326,12 @@ async def test_heal_missing_indexes(tmp_path: Path) -> None:
     assert "0001_Chap_1.md" in content1
     assert "0002_Chap_2.md" in content1
 
-    # Story 2 không bị ghi đè
     idx2 = story2 / "0000_Index.md"
     assert idx2.read_text(encoding="utf-8") == "# Existing Index"
 
 
 @pytest.mark.asyncio
 async def test_scrape_session_ctrl_c_saves_progress_shield(tmp_path: Path) -> None:
-    """Xác nhận khi Ctrl+C giữa vòng lặp, progress_store.save_state được bảo vệ bằng shield."""
     prog_store = ProgressStore(tmp_path / "progress")
     prof_store = ProfileStore(tmp_path / "site_profiles.json")
     profile = SiteProfile(
@@ -418,12 +349,10 @@ async def test_scrape_session_ctrl_c_saves_progress_shield(tmp_path: Path) -> No
         profile_store=prof_store,
     )
 
-    # Giả lập step() ném CancelledError
     with patch.object(session, "step", AsyncMock(side_effect=asyncio.CancelledError)):
         with pytest.raises(asyncio.CancelledError):
             await session.run()
 
-    # Trạng thái đã được lưu xuống disk trong asyncio.shield
     saved_state = await prog_store.load_state(session.story_key)
     assert saved_state is not None
     assert saved_state.start_url == "https://example.org/ch1"
