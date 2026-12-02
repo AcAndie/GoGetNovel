@@ -18,8 +18,9 @@ tests/golden_local/
 /links_*.txt
 docs/test_data/
 
-# Runtime data & learn cache (generated locally, never committed)
+# Runtime data & probe cache (generated locally, never committed)
 data/*
+data/probe/
 data/learn_cache/
 !data/baselines/
 data/baselines/*
