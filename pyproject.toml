@@ -40,9 +40,9 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/AcAndie/C-o-text"
-Repository = "https://github.com/AcAndie/C-o-text"
-Issues = "https://github.com/AcAndie/C-o-text/issues"
+Homepage = "https://github.com/AcAndie/GoGetNovel"
+Repository = "https://github.com/AcAndie/GoGetNovel"
+Issues = "https://github.com/AcAndie/GoGetNovel/issues"
 
 [project.scripts]
 gogetnovel = "gogetnovel.cli:main"

@@ -2,7 +2,7 @@
 
 [English](README.md) | Tiếng Việt
 
-[![CI](https://github.com/AcAndie/C-o-text/actions/workflows/ci.yml/badge.svg)](https://github.com/AcAndie/C-o-text/actions/workflows/ci.yml)
+[![CI](https://github.com/AcAndie/GoGetNovel/actions/workflows/ci.yml/badge.svg)](https://github.com/AcAndie/GoGetNovel/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Version 3.0.0](https://img.shields.io/badge/version-3.0.0-blue.svg)](docs/CHANGELOG.md)

@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - gogetnovel-skill
   pull_request:
     branches:
       - main
