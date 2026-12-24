@@ -2,7 +2,7 @@
 
 Đặc điểm:
   - Tên file: `0042_Chapter_Title.md` qua `format_chapter_filename`.
-  - YAML frontmatter: title, chapter_index, source_url / source_path, story_name, author, language, failed_images.
+  - YAML frontmatter: title, chapter_index, source_url, story_name, author, language, failed_images.
   - Lùi đầu dòng đoạn văn (indent paragraphs) bằng U+2003 em-space cho dòng đầu của đoạn văn thường.
   - Không lùi đầu dòng cho heading (#), blockquote/callout (>), danh sách (-, *, 1.), bảng (|), hr (---), ảnh (![), code block.
 """
@@ -103,10 +103,10 @@ def _is_garbage_subtitle(sub: str) -> bool:
 
 @functools.lru_cache(maxsize=32)
 def _get_chapter_re(chapter_kw: str) -> re.Pattern:
-    """Tạo và cache biểu thức chính quy cho chapter keyword."""
+    """Tạo và cache biểu thức chính quy cho chapter keyword (hỗ trợ cả số thập phân như 8.5)."""
     kw_esc = re.escape(chapter_kw)
     return re.compile(
-        rf"(?:{kw_esc})\s*(?P<n>\d+)\s*[-–—:.]?\s*(?P<sub>.*)",
+        rf"(?:{kw_esc})\s*(?P<n>\d+(?:\.\d+)?)\s*[-–—:.]?\s*(?P<sub>.*)",
         re.IGNORECASE,
     )
 
@@ -216,8 +216,6 @@ class ObsidianWriter(ChapterWriter):
 
         if chapter.source_url:
             lines.append(f"source_url: {chapter.source_url}")
-        if chapter.source_path:
-            lines.append(f"source_path: {chapter.source_path}")
 
         for key in _FRONTMATTER_META_KEYS:
             val = chapter.metadata.get(key)
@@ -228,7 +226,7 @@ class ObsidianWriter(ChapterWriter):
         failed_imgs = [
             img.original_url
             for img in chapter.images
-            if img.local_path is None and img.source_type == "web"
+            if img.local_path is None
         ]
         if failed_imgs:
             lines.append(f"failed_images: {failed_imgs}")

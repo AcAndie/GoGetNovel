@@ -107,68 +107,15 @@ async def test_progress_store_save_load_seen(tmp_path: Path) -> None:
     await store.record_seen(story_key, "https://site.com/ch/1", fingerprint="fp1", chapter_num=1)
     await store.record_seen(story_key, "https://site.com/ch/2", fingerprint="fp2", chapter_num=2)
 
-    seen_urls = await store.load_seen_urls(story_key)
+    seen_urls, seen_fps = await store.load_seen(story_key)
     assert seen_urls == {"https://site.com/ch/1", "https://site.com/ch/2"}
-
-    seen_fps = await store.load_fingerprints(story_key)
     assert seen_fps == {"fp1", "fp2"}
 
 
-async def test_progress_store_auto_migrate_v1(tmp_path: Path) -> None:
-    """Kiểm tra tự động chuyển đổi file progress v1 cũ sang cấu trúc v2."""
+async def test_progress_store_full_lifecycle(tmp_path: Path) -> None:
+    """Kiểm tra make_story_key, state.json không lưu mảng URL, load_or_create, clear và resolve_story_output_dir."""
     progress_dir = tmp_path / "progress"
-    progress_dir.mkdir(parents=True, exist_ok=True)
-
-    # Giả lập file progress v1 cũ
-    v1_file = progress_dir / "royalroad_rock_falls_legacy_hash123.json"
-    v1_data = {
-        "start_url": "https://www.royalroad.com/ch/1",
-        "current_url": "https://www.royalroad.com/ch/3",
-        "chapter_count": 3,
-        "completed": True,
-        "completed_at_url": "https://www.royalroad.com/ch/3",
-        "all_visited_urls": [
-            "https://www.royalroad.com/ch/1",
-            "https://www.royalroad.com/ch/2",
-            "https://www.royalroad.com/ch/3",
-        ],
-        "fingerprints": ["fp_1", "fp_2", "fp_3"],
-        "story_name_clean": "Rock falls, everyone dies",
-    }
-    v1_file.write_text(json.dumps(v1_data, ensure_ascii=False), encoding="utf-8")
-
     store = ProgressStore(base_dir=progress_dir)
-    story_key = "rock_falls"
-
-    migrated_state = await store.load_state(story_key)
-    assert migrated_state is not None
-    assert migrated_state.chapter_count == 3
-    assert migrated_state.completed is True
-    assert migrated_state.story_name_clean == "Rock falls, everyone dies"
-
-    # Kiểm tra cấu trúc v2 đã được tạo
-    story_dir = progress_dir / story_key
-    assert (story_dir / "state.json").exists()
-    assert (story_dir / "seen.jsonl").exists()
-
-    # Kiểm tra seen urls & fingerprints
-    urls = await store.load_seen_urls(story_key)
-    assert len(urls) == 3
-    assert "https://www.royalroad.com/ch/1" in urls
-
-    fps = await store.load_fingerprints(story_key)
-    assert fps == {"fp_1", "fp_2", "fp_3"}
-
-    # File cũ phải được đổi tên backup sang .v1.json
-    assert not v1_file.exists()
-    backup_file = progress_dir / "royalroad_rock_falls_legacy_hash123.v1.json"
-    assert backup_file.exists()
-
-
-async def test_progress_store_task_5_1_full_lifecycle_and_v1_url_migration(tmp_path: Path) -> None:
-    """Task 5.1: Kiểm tra make_story_key, state.json không lưu mảng URL, load_or_create, clear và giữ nguyên output_dir_final."""
-    progress_dir = tmp_path / "progress"
-    progress_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. make_story_key: URL index và URL chương của cùng 1 truyện phải sinh cùng story_key
     rr_index = "https://www.royalroad.com/fiction/55418/rock-falls-everyone-dies"
@@ -179,64 +126,37 @@ async def test_progress_store_task_5_1_full_lifecycle_and_v1_url_migration(tmp_p
     wn_ch1 = "https://www.webnovel.com/book/30780541908206305/82625129275771249"
     assert make_story_key(wn_index, "Vault/Novels") == make_story_key(wn_ch1, "Vault/Novels")
 
-    # 2. Giả lập file progress v1 thực tế với tên <domain>_<slug>_<hash>.json
-    v1_filename = "www_webnovel_com_webnovel_com_book_30780541908206305_fab0f1a8.json"
-    v1_path = progress_dir / v1_filename
-    v1_payload = {
-        "current_url": "https://www.webnovel.com/book/30780541908206305/83664006434312847",
-        "chapter_count": 2,
-        "story_title": None,
-        "all_visited_urls": [
-            "https://www.webnovel.com/book/30780541908206305/82625129275771249",
-            "https://www.webnovel.com/book/30780541908206305/82646343729871690",
-        ],
-        "fingerprints": ["12dab5c025c43a72", "7e0b5620b3c976fd"],
-        "story_id_regex": "/book/30780541908206305/",
-        "story_id_locked": True,
-        "completed": False,
-        "completed_at_url": None,
-        "start_url": wn_ch1,
-        "naming_done": True,
-        "story_name_clean": "Zero Fate Against the World (New Version)",
-        "chapter_keyword": "Chapter",
-        "has_chapter_subtitle": True,
-        "story_prefix_strip": "Zero Fate Against the World (New Version)",
-        "output_dir_final": "Vault/Novels\\Zero_Fate_Against_the_World_(New_Version)",
-        "last_title": "Chapter 2",
-        "last_scraped_url": "https://www.webnovel.com/book/30780541908206305/82646343729871690",
-    }
-    v1_path.write_text(json.dumps(v1_payload, ensure_ascii=False), encoding="utf-8")
-
-    store = ProgressStore(base_dir=progress_dir)
-
-    # Gọi load_or_create bằng URL index trong links.md (khác start_url chương 1 bên trong file)
+    # 2. Khởi tạo, lưu và nạp lại qua load_or_create
     state = await store.load_or_create(wn_index, base_output_dir="Vault/Novels")
-    assert state.chapter_count == 2
-    assert state.naming_done is True
-    assert state.output_dir_final == "Vault/Novels\\Zero_Fate_Against_the_World_(New_Version)"
+    assert state.chapter_count == 0
+    state.chapter_count = 2
+    state.story_name_clean = "Zero Fate Against the World (New Version)"
+    state.output_dir_final = "Vault/Novels\\Zero_Fate_Against_the_World_(New_Version)"
+    await store.save_state(state)
+    await store.record_seen(state.story_key, wn_ch1, fingerprint="12dab5c025c43a72", chapter_num=1)
+
+    reloaded = await store.load_or_create(wn_index, base_output_dir="Vault/Novels")
+    assert reloaded.chapter_count == 2
+    assert reloaded.output_dir_final == "Vault/Novels\\Zero_Fate_Against_the_World_(New_Version)"
 
     # Giữ nguyên thư mục output đã có để resume viết tiếp đúng chỗ
-    resolved_dir = resolve_story_output_dir(state, base_output_dir="Vault/Novels")
+    resolved_dir = resolve_story_output_dir(reloaded, base_output_dir="Vault/Novels")
     assert resolved_dir == Path("Vault/Novels\\Zero_Fate_Against_the_World_(New_Version)")
 
     # Kiểm tra state.json trên đĩa KHÔNG chứa all_visited_urls hay fingerprints
-    raw_state_on_disk = json.loads(store.get_state_path(state.story_key).read_text(encoding="utf-8"))
+    raw_state_on_disk = json.loads(store.get_state_path(reloaded.story_key).read_text(encoding="utf-8"))
     assert "all_visited_urls" not in raw_state_on_disk
     assert "fingerprints" not in raw_state_on_disk
 
     # Kiểm tra load_seen trả về cả (urls, fps) trong 1 lần đọc
-    urls, fps = await store.load_seen(state.story_key)
-    assert len(urls) == 2
-    assert wn_ch1 in urls
-    assert fps == {"12dab5c025c43a72", "7e0b5620b3c976fd"}
-
-    # Backup .v1.json đã được tạo
-    assert (progress_dir / "www_webnovel_com_webnovel_com_book_30780541908206305_fab0f1a8.v1.json").exists()
+    urls, fps = await store.load_seen(reloaded.story_key)
+    assert urls == {wn_ch1}
+    assert fps == {"12dab5c025c43a72"}
 
     # 3. Kiểm tra clear() xóa sạch state.json và seen.jsonl
-    await store.clear(state.story_key)
-    assert not store.get_state_path(state.story_key).exists()
-    assert not store.get_seen_path(state.story_key).exists()
+    await store.clear(reloaded.story_key)
+    assert not store.get_state_path(reloaded.story_key).exists()
+    assert not store.get_seen_path(reloaded.story_key).exists()
 
     # 4. Kiểm tra resolve_story_output_dir cho truyện mới chưa có output_dir_final
     fresh_state = await store.load_or_create("https://example.com/novel/my-story", base_output_dir="Vault/Novels")

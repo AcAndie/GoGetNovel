@@ -1,25 +1,22 @@
 """Unit tests offline cho models SiteAdapter và tầng gogetnovel.sites."""
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from gogetnovel.models import BookInfo, ChapterData, ChapterRef, ImageRef
-from gogetnovel.net.http import CloudflareBlockedError, HttpError, RateLimitedError
+from gogetnovel.net.http import HttpError
 from gogetnovel.sites import (
     AdapterMissingError,
     DeclarativeAdapter,
     Fetcher,
-    PoolFetcher,
     SiteAdapter,
     SiteRegistry,
-    normalize_domain,
 )
 
-# ── Fake Fetcher & Pool Helpers (100% Offline) ────────────────────────────────
+# ── Fake Fetcher Helper (100% Offline) ────────────────────────────────────────
 
 class _FakeFetcher:
     def __init__(
@@ -62,51 +59,6 @@ class _FakeFetcher:
     ) -> tuple[int, bytes, str | None]:
         self.calls.append(("bytes", url, False))
         return self.bytes_map.get(url, (404, b"", None))
-
-
-class _FakeDomainPool:
-    def __init__(self, responses: dict[str, tuple[int, str]]) -> None:
-        self.responses = responses
-        self._cf: set[str] = set()
-        self.fetch_calls: list[tuple[str, str | None]] = []
-
-    def is_cf_domain(self, domain_or_url: str) -> bool:
-        return normalize_domain(domain_or_url) in self._cf
-
-    def mark_cf_domain(self, domain_or_url: str) -> None:
-        self._cf.add(normalize_domain(domain_or_url))
-
-    async def fetch(
-        self,
-        url: str,
-        timeout: float | None = None,
-        referer: str | None = None,
-    ) -> tuple[int, str]:
-        self.fetch_calls.append((url, referer))
-        return self.responses[url]
-
-    async def fetch_bytes(
-        self,
-        url: str,
-        timeout: float | None = None,
-        referer: str | None = None,
-    ) -> tuple[int, bytes, str | None]:
-        return 200, b"IMGDATA", "image/png"
-
-
-class _FakePlaywrightPool:
-    def __init__(self, responses: dict[str, tuple[int, str]]) -> None:
-        self.responses = responses
-        self.calls: list[str] = []
-
-    async def fetch(
-        self,
-        url: str,
-        timeout: float = 60.0,
-        referer: str | None = None,
-    ) -> tuple[int, str]:
-        self.calls.append(url)
-        return self.responses[url]
 
 
 # ── Sample Declarative Adapters ───────────────────────────────────────────────
@@ -378,46 +330,6 @@ async def test_fetch_toc_http_error_and_fetch_chapter_404() -> None:
     chap = await adapter.fetch_chapter("https://demo.example/novel/chapter-999", fetcher)
     assert chap.body_markdown == ""
     assert chap.extra["status_code"] == 404
-
-
-# ── Tests: PoolFetcher ────────────────────────────────────────────────────────
-
-async def test_pool_fetcher_handles_json_pre_429_403_and_cancelled_error() -> None:
-    pool = _FakeDomainPool(
-        {
-            "https://s.test/raw.json": (200, '{"ok": true, "count": 2}'),
-            "https://s.test/pw.json": (200, '<html><body><pre>{"wrapped": 42}</pre></body></html>'),
-            "https://s.test/bad.json": (200, "not-json"),
-            "https://s.test/rate": (429, "slow down"),
-            "https://s.test/cf": (200, "<title>Just a moment...</title>Checking your browser"),
-        }
-    )
-    pw_pool = _FakePlaywrightPool({"https://s.test/cf": (403, "Forbidden")})
-    fetcher = PoolFetcher(pool, pw_pool=pw_pool)  # type: ignore[arg-type]
-
-    st1, raw_json = await fetcher.get_json("https://s.test/raw.json")
-    assert st1 == 200 and raw_json == {"ok": True, "count": 2}
-
-    st2, pw_json = await fetcher.get_json("https://s.test/pw.json")
-    assert st2 == 200 and pw_json == {"wrapped": 42}
-
-    with pytest.raises(HttpError, match="Invalid JSON"):
-        await fetcher.get_json("https://s.test/bad.json")
-
-    with pytest.raises(RateLimitedError):
-        await fetcher.get_html("https://s.test/rate")
-
-    with pytest.raises(CloudflareBlockedError):
-        await fetcher.get_html("https://s.test/cf")
-
-    # Đảm bảo asyncio.CancelledError không bao giờ bị nuốt
-    class _CancelPool(_FakeDomainPool):
-        async def fetch(self, url: str, timeout: float | None = None, referer: str | None = None) -> tuple[int, str]:
-            raise asyncio.CancelledError
-
-    cancel_fetcher = PoolFetcher(_CancelPool({}), pw_pool=None)  # type: ignore[arg-type]
-    with pytest.raises(asyncio.CancelledError):
-        await cancel_fetcher.get_html("https://s.test/cancel")
 
 
 # ── Tests: SiteRegistry & Auto-Discovery ──────────────────────────────────────

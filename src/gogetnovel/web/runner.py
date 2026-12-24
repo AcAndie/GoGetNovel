@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,7 +27,6 @@ from gogetnovel.sites.registry import AdapterMissingError, get_adapter
 from gogetnovel.sites.registry import normalize_domain as _reg_normalize_domain
 from gogetnovel.storage import ProgressStore
 from gogetnovel.web.session import ScrapeSession
-from gogetnovel.web.start import ClassificationStore
 from gogetnovel.writers.nav_injector import heal_missing_indexes
 
 if TYPE_CHECKING:
@@ -34,9 +34,33 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("gogetnovel.web.runner")
 
+_UNRAISABLE_HOOK_INSTALLED = False
+
+
+def _install_windows_unraisable_hook() -> None:
+    """Chặn cảnh báo ValueError('I/O operation on closed pipe') trong __del__ của Proactor khi thoát."""
+    global _UNRAISABLE_HOOK_INSTALLED
+    if _UNRAISABLE_HOOK_INSTALLED or sys.platform != "win32":
+        return
+
+    orig_hook = sys.unraisablehook
+
+    def _filtered_hook(unraisable: Any) -> None:
+        exc_val = getattr(unraisable, "exc_value", None)
+        obj = getattr(unraisable, "object", None)
+        if isinstance(exc_val, ValueError) and "closed pipe" in str(exc_val).lower():
+            obj_name = getattr(obj, "__qualname__", "") or str(obj or "")
+            if "Transport" in obj_name or "Proactor" in obj_name:
+                return
+        orig_hook(unraisable)
+
+    sys.unraisablehook = _filtered_hook
+    _UNRAISABLE_HOOK_INSTALLED = True
+
 
 def silence_windows_transport_errors(loop: asyncio.AbstractEventLoop | None = None) -> None:
-    """Thiết lập exception handler cho event loop để dọn dẹp lỗi transport/pipe rác khi thoát trên Windows."""
+    """Thiết lập exception handler cho event loop và unraisablehook để dọn lỗi transport/pipe trên Windows."""
+    _install_windows_unraisable_hook()
     try:
         target_loop = loop if loop is not None else asyncio.get_running_loop()
     except RuntimeError:
@@ -166,7 +190,6 @@ async def run_novel_task(
     on_chapter_done: Callable[[], Any] | None = None,
     issue_reporter: IssueReporter | None = None,
     issues_file: str | Path | None = None,
-    classify_cache: ClassificationStore | None = None,
     prefetched_chapters: list[tuple[str, str]] | dict[str, str] | None = None,
     ads_filter: Any = None,
 ) -> StoryState:
@@ -225,7 +248,6 @@ async def run_web_tasks(
     on_chapter_done: Callable[[], Any] | None = None,
     issue_reporter: IssueReporter | None = None,
     issues_file: str | Path | None = None,
-    classify_cache: ClassificationStore | None = None,
     auto_heal_indexes: bool = True,
     close_pools_on_finish: bool = False,
 ) -> list[StoryState | Exception]:
@@ -275,7 +297,6 @@ async def run_web_tasks(
             on_chapter_done=on_chapter_done,
             issue_reporter=issue_reporter,
             issues_file=issues_file,
-            classify_cache=classify_cache,
         )
         for i, url in enumerate(urls)
     ]

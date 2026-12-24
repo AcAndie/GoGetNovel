@@ -47,6 +47,12 @@ def test_format_chapter_filename() -> None:
     # 6. Bóc story prefix
     progress = {"story_prefix_strip": "My Novel -", "chapter_keyword": "Chapter"}
     assert format_chapter_filename(5, "My Novel - Chapter 5: Great Battle", progress) == "0005_Great_Battle.md"
+    # 7. Chương có số thập phân (8.5) không được rơi sót chữ số '5' vào subtitle
+    assert (
+        format_chapter_filename(9, "Chapter 8.5 – Ok, Maybe Something Did Happen")
+        == "0009_Ok,_Maybe_Something_Did_Happen.md"
+    )
+    assert format_chapter_filename(9, "Chapter 8.5") == "0009_Chapter8.5.md"
 
 
 @pytest.mark.asyncio
@@ -67,8 +73,8 @@ async def test_obsidian_writer_full_flow(tmp_path: Path) -> None:
             "Third paragraph after code."
         ),
         images=[
-            ImageRef(original_url="https://site.org/img1.png", local_path="images/0042_01.png", source_type="web"),
-            ImageRef(original_url="https://site.org/failed.png", local_path=None, source_type="web"),
+            ImageRef(original_url="https://site.org/img1.png", local_path="images/0042_01.png"),
+            ImageRef(original_url="https://site.org/failed.png", local_path=None),
         ],
         source_url="https://site.org/ch42",
         metadata={"story_name": "Hero Story", "author": "John Doe", "chapter_keyword": "Chapter"},

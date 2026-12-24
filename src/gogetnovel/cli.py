@@ -343,13 +343,23 @@ async def _handle_verify(args: argparse.Namespace, settings: Settings) -> int:
                     print(f"  [{icon}] {cid}: {chk['message']}", flush=True)
             for prev_file in report.get("preview_files") or []:
                 print(f"  📄 Preview: {prev_file}", flush=True)
+            stripped_items = report.get("stripped_elements") or []
+            if stripped_items:
+                print(f"  🧹 Phần tử ẩn đã lọc trong vùng nội dung ({len(stripped_items)}):", flush=True)
+                for item in stripped_items[:10]:
+                    snippet = item.get("text") or "(rỗng)"
+                    print(
+                        f"     - ch.{item.get('chapter', '?')} [{item.get('layer')}] "
+                        f"<{item.get('tag')}> ({item.get('reason')}): {snippet!r}",
+                        flush=True,
+                    )
             if report.get("frozen_dir"):
                 print(f"  🧊 Frozen fixtures: {report['frozen_dir']}", flush=True)
 
     return 0 if report.get("passed") else 1
 
 
-async def _handle_sites(args: argparse.Namespace, settings: Settings) -> int:
+async def _handle_sites(args: argparse.Namespace) -> int:
     items = list_adapters()
     if args.json:
         _print_json({"count": len(items), "sites": items})
@@ -555,7 +565,7 @@ async def async_main(argv: Sequence[str] | None = None) -> int:
     if cmd == "verify":
         return await _handle_verify(args, settings)
     if cmd == "sites":
-        return await _handle_sites(args, settings)
+        return await _handle_sites(args)
     if cmd == "status":
         return await _handle_status(args, settings)
     return await _handle_run(args, settings)

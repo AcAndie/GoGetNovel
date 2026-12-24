@@ -58,7 +58,6 @@ class ScraperSettings:
     playwright_concurrency: int = 2
     per_host_concurrency: int = 3
     init_stagger: float = 2.0
-    empty_backoff_schedule: list[int] = field(default_factory=lambda: [60, 120, 300])
 
 
 @dataclass
@@ -69,14 +68,6 @@ class HttpSettings:
 
 
 @dataclass
-class JsDetectionSettings:
-    """Ngưỡng nhận diện site cần Playwright ([js_detection])."""
-
-    content_ratio: float = 1.5
-    min_diff_chars: int = 500
-
-
-@dataclass
 class Settings:
     """Tổng hợp cấu hình toàn bộ ứng dụng GoGetNovel (không phụ thuộc API key)."""
 
@@ -84,7 +75,6 @@ class Settings:
     paths: PathsSettings = field(default_factory=PathsSettings)
     scraper: ScraperSettings = field(default_factory=ScraperSettings)
     http: HttpSettings = field(default_factory=HttpSettings)
-    js_detection: JsDetectionSettings = field(default_factory=JsDetectionSettings)
 
     # ── Convenience properties ───────────────────────────────────────────────
 
@@ -202,22 +192,11 @@ def _apply_toml(cfg: Settings, data: dict[str, Any]) -> None:
             cfg.scraper.per_host_concurrency = int(scr_sec["per_host_concurrency"])
         if "init_stagger" in scr_sec:
             cfg.scraper.init_stagger = float(scr_sec["init_stagger"])
-        if "empty_backoff_schedule" in scr_sec:
-            cfg.scraper.empty_backoff_schedule = [int(x) for x in scr_sec["empty_backoff_schedule"]]
 
     # [http]
     http_sec = data.get("http", {})
-    if isinstance(http_sec, dict):
-        if "request_timeout" in http_sec:
-            cfg.http.request_timeout = float(http_sec["request_timeout"])
-
-    # [js_detection]
-    js_sec = data.get("js_detection", {})
-    if isinstance(js_sec, dict):
-        if "content_ratio" in js_sec:
-            cfg.js_detection.content_ratio = float(js_sec["content_ratio"])
-        if "min_diff_chars" in js_sec:
-            cfg.js_detection.min_diff_chars = int(js_sec["min_diff_chars"])
+    if isinstance(http_sec, dict) and "request_timeout" in http_sec:
+        cfg.http.request_timeout = float(http_sec["request_timeout"])
 
 
 def _apply_env(cfg: Settings, env: dict[str, str | None]) -> None:
@@ -267,9 +246,6 @@ def apply_cli_overrides(cfg: Settings, args: dict[str, Any] | Any) -> None:
         cfg.scraper.per_host_concurrency = int(arg_dict["per_host_concurrency"])
     if arg_dict.get("max_chapters") is not None:
         cfg.scraper.max_chapters = int(arg_dict["max_chapters"])
-
-
-_apply_cli = apply_cli_overrides
 
 
 # Global singleton access

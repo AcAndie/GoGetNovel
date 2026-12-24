@@ -1,6 +1,6 @@
 """
-tests/test_golden_web.py — Kiểm tra hàm thuần process_page của package mới gogetnovel
-so với golden baselines v1 (fixtures_local/web).
+tests/test_golden_web.py — Kiểm tra pipeline trích xuất (prepare_soup, extract_content,
+extract_title, cleaner, find_next_url) của gogetnovel so với golden baselines v1 (fixtures_local/web).
 """
 from __future__ import annotations
 
@@ -13,7 +13,15 @@ import pytest
 from conftest import (
     assert_json_extract_match,
 )
-from gogetnovel.extract.page import process_page
+from gogetnovel.extract.content import extract_content
+from gogetnovel.extract.nav import find_next_url
+from gogetnovel.extract.title import extract_title
+from gogetnovel.html.cleaner import (
+    clean_extracted_content,
+    strip_duplicate_title_header,
+    strip_nav_edges,
+)
+from gogetnovel.html.filter import prepare_soup
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES_LOCAL_ROOT = PROJECT_ROOT / "tests" / "fixtures_local"
@@ -82,10 +90,42 @@ def _get_web_stories() -> list[tuple[str, str]]:
 _WEB_STORIES = _get_web_stories()
 
 
+def _extract_web_record(html: str, url: str, profile: dict[str, Any] | None) -> dict[str, Any]:
+    """Chạy tổ hợp các hàm trích xuất Core trên một trang HTML để đối chiếu golden."""
+    p = profile or {}
+    soup = prepare_soup(
+        html,
+        remove_selectors=list(p.get("remove_selectors") or []),
+        content_selector=p.get("content_selector"),
+        title_selector=p.get("title_selector"),
+        next_selector=p.get("next_selector"),
+    )
+    raw_content, _, _, selector_used = extract_content(soup, url, profile)
+    content_md: str | None = None
+    if raw_content:
+        cleaned = clean_extracted_content(raw_content)
+        stripped = strip_nav_edges(cleaned)
+        content_md = stripped if (stripped and len(stripped.strip()) >= 100) else cleaned
+
+    title, _ = extract_title(soup, url, profile)
+    if content_md and title:
+        content_md = strip_duplicate_title_header(content_md, title)
+
+    next_url, nav_method = find_next_url(soup, url, profile)
+    return {
+        "url": url,
+        "title": title or "Unknown Title",
+        "content": content_md or "",
+        "next_url": next_url,
+        "nav_method": nav_method if (next_url and nav_method != "none") else "",
+        "selector_used": selector_used,
+    }
+
+
 @pytest.mark.skipif(not _WEB_STORIES, reason="Không tìm thấy tests/fixtures_local/web")
 @pytest.mark.parametrize("domain, story", _WEB_STORIES)
-def test_golden_web_process_page(domain: str, story: str, update_golden: bool) -> None:
-    """Chạy process_page trên toàn bộ fixtures web và so sánh với golden v1."""
+def test_golden_web_extract(domain: str, story: str, update_golden: bool) -> None:
+    """Chạy pipeline trích xuất trên toàn bộ fixtures web và so sánh với golden v1."""
     fixture_story_dir = FIXTURES_LOCAL_ROOT / "web" / domain / story
     golden_story_dir = GOLDEN_LOCAL_ROOT / "web" / domain / story
 
@@ -113,16 +153,7 @@ def test_golden_web_process_page(domain: str, story: str, update_golden: bool) -
         html = html_path.read_text(encoding="utf-8")
         url = ch["url"]
 
-        res = process_page(html, url, profile=profile_v3, source="web")
-
-        actual_record = {
-            "url": url,
-            "title": res.title or "Unknown Title",
-            "content": res.content_md or "",
-            "next_url": res.next_url,
-            "nav_method": res.nav_method if (res.next_url and res.nav_method != "none") else "",
-            "selector_used": res.selector_used,
-        }
+        actual_record = _extract_web_record(html, url, profile_v3)
 
         if update_golden:
             golden_json_path.parent.mkdir(parents=True, exist_ok=True)

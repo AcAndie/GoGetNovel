@@ -265,3 +265,40 @@ def test_prepare_soup_webnovel_noise() -> None:
     assert "Second paragraph with a paragraph comment count." in text
 
 
+def test_prepare_soup_keeps_responsive_classes_and_records_stripped_log() -> None:
+    """Không xóa phần tử responsive (d-none d-md-block) và ghi nhận stripped_log trong vùng nội dung."""
+    html = """
+    <html>
+      <head><style>.wm-secret { display: none; }</style></head>
+      <body>
+        <nav class="d-none">Navbar hidden outside content</nav>
+        <div class="chapter-body">
+          <img class="d-none d-md-block" src="https://img.test/banner.jpg" alt="Desktop Banner" />
+          <p class="hidden md:block">Responsive visible paragraph</p>
+          <p style="display: none">Hidden inline note inside content</p>
+          <span class="wm-secret">Stolen copy watermark</span>
+          <p>Real visible story content.</p>
+        </div>
+      </body>
+    </html>
+    """
+    audit: list[dict[str, str]] = []
+    soup = prepare_soup(html, content_selector="div.chapter-body", stripped_log=audit)
+
+    # Ảnh/đoạn responsive hiện trên desktop phải được giữ nguyên
+    assert soup.find("img", src="https://img.test/banner.jpg") is not None
+    assert "Responsive visible paragraph" in soup.get_text()
+    assert "Real visible story content." in soup.get_text()
+
+    # Các phần tử ẩn thực sự bị xóa và chỉ ghi nhận những gì nằm TRONG chapter-body
+    assert "Hidden inline note inside content" not in soup.get_text()
+    assert "Stolen copy watermark" not in soup.get_text()
+    assert len(audit) == 2
+    layers = {item["layer"] for item in audit}
+    texts = {item["text"] for item in audit}
+    assert layers == {"style_hidden", "invisible"}
+    assert "Stolen copy watermark" in texts
+    assert "Hidden inline note inside content" in texts
+    assert not any("Navbar hidden" in item["text"] for item in audit)
+
+

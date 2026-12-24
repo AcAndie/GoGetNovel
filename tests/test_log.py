@@ -29,7 +29,6 @@ def test_issue_reporter_no_issues_does_not_write(tmp_path: Path) -> None:
     """Khi không có issue nào, summarize trả về False và không tạo file."""
     issues_file = tmp_path / "test_issues.md"
     reporter = IssueReporter("example.com", issues_file=issues_file)
-    reporter.mark_chapter_ok()
 
     written = reporter.summarize(total_chapters=10)
     assert written is False

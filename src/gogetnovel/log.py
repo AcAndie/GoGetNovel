@@ -120,7 +120,6 @@ class IssueReporter:
         self._story_label = story_label or domain
         self._issues_file = Path(issues_file) if issues_file else None
         self._issues: list[IssueRecord] = []
-        self._ok_count: int = 0
 
     @property
     def issues(self) -> list[IssueRecord]:
@@ -128,9 +127,6 @@ class IssueReporter:
 
     def set_story_label(self, label: str) -> None:
         self._story_label = label
-
-    def mark_chapter_ok(self) -> None:
-        self._ok_count += 1
 
     def report(
         self,

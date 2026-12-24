@@ -72,20 +72,17 @@ def test_run_config_mode_defaults() -> None:
     assert cfg_obs.output_mode == "obsidian"
     assert cfg_obs.download_images is True
     assert cfg_obs.image_placeholder is False
-    assert cfg_obs.fetch_metadata is True
     assert cfg_obs.output_dir == "out_obs"
 
     cfg_trans = RunConfig.create_for_mode("translate", "out_trans")
     assert cfg_trans.output_mode == "translate"
     assert cfg_trans.download_images is False
     assert cfg_trans.image_placeholder is True
-    assert cfg_trans.fetch_metadata is False
 
     cfg_raw = RunConfig.create_for_mode("raw", "out_raw")
     assert cfg_raw.output_mode == "raw"
     assert cfg_raw.download_images is False
     assert cfg_raw.image_placeholder is False
-    assert cfg_raw.fetch_metadata is False
 
 
 def test_run_config_from_settings() -> None:
@@ -110,7 +107,6 @@ def test_cleaned_chapter_and_image_ref() -> None:
         local_path="images/0001_map.png",
         alt_text="World Map",
         position_marker="IMG_PLACEHOLDER_1",
-        source_type="web",
     )
     chap = CleanedChapter(
         index=1,

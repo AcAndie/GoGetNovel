@@ -5,8 +5,8 @@ import asyncio
 import logging
 import re
 from pathlib import Path
+from typing import Any
 
-from gogetnovel.images.base import ImageFetchStrategy
 from gogetnovel.models import ImageRef, RunConfig
 
 logger = logging.getLogger(__name__)
@@ -17,7 +17,7 @@ _IMG_PLACEHOLDER_RE = re.compile(r"!\[[^\]]*\]\(IMG_PLACEHOLDER_\d+\)")
 async def apply_image_stage(
     content: str,
     image_refs: list[ImageRef],
-    strategy: ImageFetchStrategy | None,
+    strategy: Any | None,
     run_config: RunConfig,
     out_dir: str | Path,
     chapter_num: int,

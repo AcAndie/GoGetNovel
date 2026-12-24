@@ -223,7 +223,6 @@ class MarkdownFormatter:
                 local_path=None,
                 alt_text=alt,
                 position_marker=marker,
-                source_type="web",
             )
         )
         return f'<div align="center">\n\n![{alt}]({marker})\n\n</div>'

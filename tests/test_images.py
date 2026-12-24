@@ -101,7 +101,7 @@ async def test_apply_image_stage_obsidian_mode(tmp_path: Path) -> None:
     res = await apply_image_stage(
         content,
         refs,
-        strategy=FakeStrategy(),  # type: ignore[arg-type]
+        strategy=FakeStrategy(),
         run_config=cfg,
         out_dir=tmp_path,
         chapter_num=1,

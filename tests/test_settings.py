@@ -18,8 +18,6 @@ def test_settings_defaults() -> None:
     assert cfg.scraper.per_host_concurrency == 3
     assert cfg.scraper.playwright_concurrency == 2
     assert cfg.http.request_timeout == 60.0
-    assert cfg.js_detection.content_ratio == 1.5
-    assert cfg.js_detection.min_diff_chars == 500
 
     assert cfg.output_mode == "obsidian"
     assert cfg.output_dir == "output"
@@ -157,11 +155,8 @@ analyzer = "rules"
     assert cfg.scraper.playwright_concurrency == 3
     assert cfg.scraper.per_host_concurrency == 2
     assert cfg.scraper.init_stagger == 3.5
-    assert cfg.scraper.empty_backoff_schedule == [30, 90, 180]
 
     assert cfg.http.request_timeout == 90.0
-    assert cfg.js_detection.content_ratio == 2.0
-    assert cfg.js_detection.min_diff_chars == 600
 
 
 def test_corrupt_toml_fallback_to_default_without_crash(tmp_path: Path) -> None:

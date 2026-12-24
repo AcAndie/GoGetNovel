@@ -520,3 +520,51 @@ async def test_scrape_session_ads_filter_rule_based_two_pass_and_finalize(tmp_pa
     assert ads_db_path.exists()
     saved_ads = ads_db_path.read_text(encoding="utf-8")
     assert auto_ad.lower() in saved_ads
+
+
+@pytest.mark.asyncio
+async def test_scrape_session_toc_error_does_not_cascade_requests(tmp_path: Path) -> None:
+    """Khi fetch_toc lỗi (522/network/Playwright), dừng ngay sau 1 lần gọi, không rơi tầng gọi lại URL."""
+    toc_url = "https://toc-example.com/novel/522"
+    pool = FakePool({toc_url: (522, "Origin Time-out")})
+    reporter = IssueReporter(domain="toc-example.com", issues_file=tmp_path / "issues.md")
+
+    session = ScrapeSession(
+        start_url=toc_url,
+        adapter=_TocExampleAdapter(),
+        pool=pool,
+        progress_store=ProgressStore(base_dir=tmp_path / "progress"),
+        issue_reporter=reporter,
+        run_config=RunConfig.create_for_mode("raw", str(tmp_path / "out")),
+        sleep_fn=_noop_sleep,
+    )
+
+    state = await session.run()
+    assert state.chapter_count == 0
+    assert pool.calls == [toc_url]
+    assert not session.output_dir.exists()
+    assert any(i.issue_type == "ERROR" for i in reporter.issues)
+
+
+@pytest.mark.asyncio
+async def test_scrape_session_next_link_chapter_url_no_duplicate_fetch(tmp_path: Path) -> None:
+    """Khi bắt đầu trực tiếp từ URL chương ở Next-link mode, chương 1 chỉ được tải đúng 1 lần."""
+    ch1_url = "https://example.com/fiction/100/chapter/1"
+    ch2_url = "https://example.com/fiction/100/chapter/2"
+    pool = FakePool({
+        ch1_url: (200, _make_chapter_html("Chapter 1: Start", "Unique prose for chapter 1 " * 10, ch2_url)),
+        ch2_url: (200, _make_chapter_html("Chapter 2: Next", "Unique prose for chapter 2 " * 10, None)),
+    })
+
+    session = ScrapeSession(
+        start_url=ch1_url,
+        adapter=_NextOnlyExampleAdapter(),
+        pool=pool,
+        progress_store=ProgressStore(base_dir=tmp_path / "progress"),
+        run_config=RunConfig.create_for_mode("raw", str(tmp_path / "out")),
+        sleep_fn=_noop_sleep,
+    )
+
+    state = await session.run()
+    assert state.chapter_count == 2
+    assert pool.calls == [ch1_url, ch2_url]

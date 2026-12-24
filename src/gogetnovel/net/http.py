@@ -282,19 +282,6 @@ class DomainSessionPool:
             logger.warning("[Pool] curl fetch_bytes failed for %s: %s", url, e)
             raise
 
-    async def close_domain(self, domain_or_url: str) -> None:
-        """Đóng session của một domain cụ thể."""
-        domain = _normalize_domain(domain_or_url)
-        async with self._lock:
-            session = self._sessions.pop(domain, None)
-            if session and hasattr(session, "close"):
-                try:
-                    await session.close()
-                except asyncio.CancelledError:
-                    raise
-                except Exception as e:
-                    logger.debug("[Pool] close_domain error for %s: %s", domain, e)
-
     async def close_all(self) -> None:
         """Đóng tất cả các session đang mở trong pool."""
         async with self._lock:
@@ -348,28 +335,26 @@ async def fetch_page(
 
     try:
         status, html = await pool.fetch(url, timeout=timeout, referer=referer)
-
-        if status == 403 or is_cloudflare_challenge(html):
-            reason = "HTTP 403" if status == 403 else "Cloudflare challenge"
-            logger.info("[Fetch] %s on %s → Fallback Playwright", reason, domain)
-            pool.mark_cf_domain(domain)
-            if pw_pool is not None:
-                return await pw_pool.fetch(url, timeout=timeout, referer=referer)
-            if status == 403:
-                raise CloudflareBlockedError(url, status_code=403, detail="Anti-bot reject (403)")
-            raise CloudflareBlockedError(url, status_code=status, detail="Cloudflare challenge detected")
-
-        if status == 429:
-            raise RateLimitedError(url, status_code=429, detail="HTTP 429 rate limited")
-
-        return status, html
-
     except asyncio.CancelledError:
         raise
-    except (RateLimitedError, CloudflareBlockedError):
+    except RateLimitedError:
         raise
     except Exception as e:
         logger.warning("[Fetch] curl fetch failed for %s: %s — trying Playwright fallback", url, e)
         if pw_pool is not None:
             return await pw_pool.fetch(url, timeout=timeout, referer=referer)
         raise
+
+    if status == 403 or is_cloudflare_challenge(html):
+        reason = "HTTP 403" if status == 403 else "Cloudflare challenge"
+        logger.info("[Fetch] %s on %s → Fallback Playwright", reason, domain)
+        pool.mark_cf_domain(domain)
+        if pw_pool is not None:
+            return await pw_pool.fetch(url, timeout=timeout, referer=referer)
+        detail = "Anti-bot reject (403)" if status == 403 else "Cloudflare challenge detected"
+        raise CloudflareBlockedError(url, status_code=status, detail=detail)
+
+    if status == 429:
+        raise RateLimitedError(url, status_code=429, detail="HTTP 429 rate limited")
+
+    return status, html

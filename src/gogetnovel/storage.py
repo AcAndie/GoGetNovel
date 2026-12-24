@@ -6,7 +6,6 @@ Quy tắc:
   - ProgressStore: lưu trữ tiến độ mỗi truyện theo cấu trúc:
         progress/<story_key>/state.json (StoryState nhỏ gọn)
         progress/<story_key>/seen.jsonl (append-only các chương đã cào)
-    kèm cơ chế tự động chuyển đổi file progress v1 cũ sang cấu trúc mới.
 """
 from __future__ import annotations
 
@@ -15,7 +14,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,8 +23,6 @@ from gogetnovel.models import StoryState
 from gogetnovel.settings import get_settings
 
 logger = logging.getLogger(__name__)
-
-_HASH_SUFFIX_RE = re.compile(r"_[0-9a-f]{8}$")
 
 
 # ── Story Key & Output Dir Helpers ────────────────────────────────────────────
@@ -160,39 +156,24 @@ class ProgressStore:
     def get_seen_path(self, story_key: str) -> Path:
         return self.get_story_dir(story_key) / "seen.jsonl"
 
-    async def load_state(
-        self,
-        story_key: str,
-        *,
-        start_url: str | None = None,
-    ) -> StoryState | None:
-        """Nạp StoryState.
-
-        Nếu chưa có cấu trúc v2, tự động tìm kiếm file tiến độ v1 cũ
-        (progress/<story_key>.json hoặc progress/*<story_key>*.json) để chuyển đổi.
-        """
+    async def load_state(self, story_key: str) -> StoryState | None:
+        """Nạp StoryState từ progress/<story_key>/state.json."""
         async with self._get_lock(story_key):
             state_file = self.get_state_path(story_key)
-            if state_file.exists():
-                try:
-                    text = await asyncio.to_thread(state_file.read_text, encoding="utf-8")
-                    data = json.loads(text)
-                    if isinstance(data, dict):
-                        data.pop("all_visited_urls", None)
-                        data.pop("fingerprints", None)
-                    return StoryState.model_validate(data)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as e:
-                    logger.warning("Không thể đọc state.json cho %s: %s", story_key, e)
-                    return None
-
-            # Kiểm tra và tự động chuyển đổi file v1 cũ nếu có
-            migrated = await self._try_migrate_v1_progress(story_key, start_url=start_url)
-            if migrated:
-                return migrated
-
-            return None
+            if not state_file.exists():
+                return None
+            try:
+                text = await asyncio.to_thread(state_file.read_text, encoding="utf-8")
+                data = json.loads(text)
+                if isinstance(data, dict):
+                    data.pop("all_visited_urls", None)
+                    data.pop("fingerprints", None)
+                return StoryState.model_validate(data)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.warning("Không thể đọc state.json cho %s: %s", story_key, e)
+                return None
 
     async def load_or_create(
         self,
@@ -201,9 +182,9 @@ class ProgressStore:
         story_key: str | None = None,
         base_output_dir: Path | str | None = None,
     ) -> StoryState:
-        """Nạp StoryState hiện có (tự migrate v1 nếu gặp) hoặc khởi tạo mới cho start_url."""
+        """Nạp StoryState hiện có hoặc khởi tạo mới cho start_url."""
         key = story_key or make_story_key(start_url, base_output_dir)
-        existing = await self.load_state(key, start_url=start_url)
+        existing = await self.load_state(key)
         if existing is not None:
             if not existing.start_url:
                 existing.start_url = start_url
@@ -286,156 +267,3 @@ class ProgressStore:
             return urls, fps
 
         return await asyncio.to_thread(_read)
-
-    async def load_seen_urls(self, story_key: str) -> set[str]:
-        """Tải tập hợp các URL đã cào của story."""
-        urls, _ = await self.load_seen(story_key)
-        return urls
-
-    async def load_fingerprints(self, story_key: str) -> set[str]:
-        """Tải tập hợp các fingerprint nội dung đã gặp của story."""
-        _, fps = await self.load_seen(story_key)
-        return fps
-
-    def _find_v1_progress_file(
-        self,
-        story_key: str,
-        start_url: str | None = None,
-    ) -> Path | None:
-        """Tìm file tiến độ v1 cũ khớp với story_key hoặc start_url."""
-        if not self.base_dir.exists():
-            return None
-
-        # 1. Khớp chính xác tên file <story_key>.json
-        exact_v1 = self.base_dir / f"{story_key}.json"
-        if exact_v1.exists() and exact_v1.is_file():
-            return exact_v1
-
-        v1_files = [
-            p
-            for p in sorted(self.base_dir.glob("*.json"))
-            if p.is_file() and not p.name.endswith(".v1.json")
-        ]
-        if not v1_files:
-            return None
-
-        # 2. Khớp chuỗi con trực tiếp story_key trong tên file
-        for p in v1_files:
-            if story_key in p.stem or p.stem in story_key:
-                return p
-
-        # 3. Khớp theo core slug (bỏ hậu tố hash 8 ký tự và tiền tố www_)
-        core_slug = _HASH_SUFFIX_RE.sub("", story_key).removeprefix("www_")
-        if len(core_slug) >= 6:
-            for p in v1_files:
-                if core_slug in p.stem:
-                    return p
-
-        # 4. Nếu có start_url, kiểm tra core_slug từ start_url hoặc start_url bên trong JSON
-        if start_url:
-            url_key = make_story_key(start_url)
-            url_core = _HASH_SUFFIX_RE.sub("", url_key).removeprefix("www_")
-            for p in v1_files:
-                if url_key == p.stem or (len(url_core) >= 6 and url_core in p.stem):
-                    return p
-
-            for p in v1_files:
-                try:
-                    raw = json.loads(p.read_text(encoding="utf-8"))
-                    if isinstance(raw, dict):
-                        if raw.get("start_url") == start_url:
-                            return p
-                        visited = raw.get("all_visited_urls") or []
-                        if start_url in visited:
-                            return p
-                except Exception:
-                    continue
-
-        return None
-
-    async def _try_migrate_v1_progress(
-        self,
-        story_key: str,
-        start_url: str | None = None,
-    ) -> StoryState | None:
-        """Tìm và chuyển đổi file progress v1 (progress/*.json) cũ sang cấu trúc v2."""
-        if not self.base_dir.exists():
-            return None
-
-        def _migrate() -> StoryState | None:
-            candidate_file = self._find_v1_progress_file(story_key, start_url=start_url)
-            if not candidate_file or not candidate_file.is_file():
-                return None
-
-            try:
-                data = json.loads(candidate_file.read_text(encoding="utf-8"))
-                if not isinstance(data, dict):
-                    return None
-
-                is_completed = bool(data.get("completed", False))
-                completed_at = data.get("completed_at")
-                if is_completed and not completed_at:
-                    try:
-                        mtime = candidate_file.stat().st_mtime
-                        completed_at = datetime.fromtimestamp(mtime, tz=UTC).isoformat()
-                    except OSError:
-                        completed_at = datetime.now(UTC).isoformat()
-
-                state = StoryState(
-                    story_key=story_key,
-                    start_url=data.get("start_url") or start_url or "",
-                    current_url=data.get("current_url"),
-                    chapter_count=int(data.get("chapter_count") or 0),
-                    story_title=data.get("story_title"),
-                    completed=is_completed,
-                    completed_at=completed_at,
-                    completed_at_url=data.get("completed_at_url"),
-                    story_id=data.get("story_id"),
-                    story_id_regex=data.get("story_id_regex"),
-                    story_id_locked=bool(data.get("story_id_locked", False)),
-                    last_title=data.get("last_title"),
-                    last_scraped_url=data.get("last_scraped_url"),
-                    naming_done=bool(data.get("naming_done", False)),
-                    story_name_clean=data.get("story_name_clean"),
-                    chapter_keyword=data.get("chapter_keyword") or "Chapter",
-                    has_chapter_subtitle=bool(data.get("has_chapter_subtitle", False)),
-                    story_prefix_strip=data.get("story_prefix_strip"),
-                    output_dir_final=data.get("output_dir_final"),
-                )
-
-                # Ghi state.json gọn nhẹ (không chứa all_visited_urls / fingerprints)
-                story_dir = self.get_story_dir(story_key)
-                story_dir.mkdir(parents=True, exist_ok=True)
-                dumped = state.model_dump()
-                dumped.pop("all_visited_urls", None)
-                dumped.pop("fingerprints", None)
-                atomic_write_json(self.get_state_path(story_key), dumped)
-
-                # Chuyển all_visited_urls và fingerprints sang seen.jsonl
-                seen_file = self.get_seen_path(story_key)
-                visited_urls: list[str] = data.get("all_visited_urls") or []
-                fingerprints: list[str] = data.get("fingerprints") or []
-
-                with open(seen_file, "w", encoding="utf-8", newline="\n") as sf:
-                    max_len = max(len(visited_urls), len(fingerprints))
-                    for i in range(max_len):
-                        u = visited_urls[i] if i < len(visited_urls) else ""
-                        fp = fingerprints[i] if i < len(fingerprints) else None
-                        rec = {
-                            "url": u,
-                            "fp": fp,
-                            "ch": i + 1,
-                            "ts": datetime.now(UTC).isoformat(),
-                        }
-                        sf.write(json.dumps(rec, ensure_ascii=False) + "\n")
-
-                # Đổi tên file cũ thành .v1.json làm backup
-                backup_path = candidate_file.with_name(candidate_file.stem + ".v1.json")
-                os.replace(candidate_file, backup_path)
-                logger.info("Đã chuyển đổi tiến độ v1 (%s) sang v2 (%s)", candidate_file.name, story_dir)
-                return state
-            except Exception as e:
-                logger.warning("Chuyển đổi file progress v1 thất bại: %s", e)
-                return None
-
-        return await asyncio.to_thread(_migrate)

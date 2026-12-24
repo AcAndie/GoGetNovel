@@ -389,4 +389,4 @@ async def test_guard_http_429_rate_limited(
 
     assert state.chapter_count == 0
     assert state.completed is False
-    assert fake_pool.calls[u1] == 3
+    assert fake_pool.calls[u1] == 2

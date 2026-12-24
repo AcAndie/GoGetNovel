@@ -50,22 +50,11 @@ per_host_concurrency = 3
 # Delay giữa các task khi khởi động (seconds)
 init_stagger = 2.0
 
-# Empty content streak — backoff schedule (seconds)
-empty_backoff_schedule = [60, 120, 300]
-
 
 # ── HTTP ─────────────────────────────────────────────────────────────────────
 [http]
 # Request timeout per fetch (seconds)
 request_timeout = 60
-
-
-# ── JS-Heavy Detection ───────────────────────────────────────────────────────
-# Site có pw_text_len > curl_text_len * content_ratio AND diff > min_diff_chars
-# → flag JS-heavy, force Playwright.
-[js_detection]
-content_ratio  = 1.5    # Tăng = ít false positive (chỉ flag site thật sự JS-heavy)
-min_diff_chars = 500    # Giảm = aggressive hơn
 
 
 # ── Paths ────────────────────────────────────────────────────────────────────

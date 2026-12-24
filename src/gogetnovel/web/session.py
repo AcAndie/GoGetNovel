@@ -128,6 +128,12 @@ def _norm_url(url: str | None) -> str:
     return defrag.rstrip("/")
 
 
+def _is_fatal_browser_error(msg: str) -> bool:
+    """Nhận diện lỗi hạ tầng Playwright không thể khắc phục bằng retry (vd thiếu Chromium)."""
+    low = (msg or "").lower()
+    return "executable doesn't exist" in low or "playwright install" in low
+
+
 class _SessionFetcher:
     """Triển khai Fetcher bọc DomainSessionPool / FakePool và prefetched_map của ScrapeSession."""
 
@@ -297,12 +303,13 @@ class ScrapeSession:
         self.consecutive_timeouts: int = 0
         self._initialized: bool = False
 
-    def _init_runtime_components(self) -> None:
+    def _init_runtime_components(self, *, create_dir: bool = True) -> None:
         """Khởi tạo thư mục output, Writer, IssueReporter label và AdsFilter."""
         self.output_dir = resolve_story_output_dir(self.state, self.run_config.output_dir)
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        if self._custom_writer is None:
-            self.writer = build_writer(self.output_dir, self.run_config)
+        if create_dir:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            if self._custom_writer is None:
+                self.writer = build_writer(self.output_dir, self.run_config)
 
         story_display = (
             self.state.story_name_clean
@@ -364,17 +371,23 @@ class ScrapeSession:
                 except CloudflareBlockedError as e:
                     if self.issue_reporter:
                         self.issue_reporter.report("BLOCKED", toc_url, detail=str(e)[:120])
-                    self._init_runtime_components()
+                    self._init_runtime_components(create_dir=False)
                     self._initialized = True
                     return None
                 except RateLimitedError as e:
                     if self.issue_reporter:
                         self.issue_reporter.report("RATE_LIMITED", toc_url, detail=str(e)[:120])
-                    self._init_runtime_components()
+                    self._init_runtime_components(create_dir=False)
                     self._initialized = True
                     return None
                 except Exception as e:
                     logger.warning("[%s] Tải TOC thất bại cho %s: %s", self.domain, toc_url, e)
+                    if not self.state.current_url or _is_fatal_browser_error(str(e)):
+                        if self.issue_reporter:
+                            self.issue_reporter.report("ERROR", toc_url, detail=f"TOC failed: {str(e)[:120]}")
+                        self._init_runtime_components(create_dir=False)
+                        self._initialized = True
+                        return None
 
                 if book is not None and book.chapters:
                     self._toc_mode = True
@@ -462,6 +475,9 @@ class ScrapeSession:
         # 3. Xác định URL bắt đầu / resume cho Next-link mode
         if self.state.current_url:
             current_url = self.state.current_url
+        elif self.adapter.is_chapter_url(self.start_url):
+            current_url = self.start_url
+            self.state.current_url = current_url
         else:
             prefetched_start = self.prefetched_map.get(self.start_url)
             resolved_url, classification = await resolve_start_url(
@@ -861,7 +877,7 @@ class ScrapeSession:
         filepath = await self.writer.write(chapter_dto)
 
         if self.ads_filter is not None and hasattr(self.ads_filter, "scan_edges_for_suspects"):
-            self.ads_filter.scan_edges_for_suspects(content, chapter_url=url, chapter_file=str(filepath))
+            self.ads_filter.scan_edges_for_suspects(content)
 
         # ── Guard 7: Chỉ thêm fingerprint / tăng chapter_count SAU KHI ghi file thành công ─
         self.fingerprints.add(fp)
@@ -877,9 +893,6 @@ class ScrapeSession:
             fingerprint=fp,
             chapter_num=target_index,
         )
-
-        if self.issue_reporter:
-            self.issue_reporter.mark_chapter_ok()
 
         if self._toc_mode:
             return StepResult(
@@ -1037,6 +1050,10 @@ class ScrapeSession:
 
             elif outcome == Outcome.ERROR:
                 detail_lower = (step_res.detail or "").lower()
+                if _is_fatal_browser_error(detail_lower):
+                    logger.error("[%s] Lỗi hạ tầng Playwright -> dừng ngay không retry", self.domain)
+                    aborted = True
+                    break
                 if "timeout" in detail_lower:
                     self.consecutive_timeouts += 1
                     if self.consecutive_timeouts >= self.max_consecutive_timeouts:
@@ -1138,6 +1155,9 @@ class ScrapeSession:
 
             elif outcome == Outcome.ERROR:
                 detail_lower = (step_res.detail or "").lower()
+                if _is_fatal_browser_error(detail_lower):
+                    logger.error("[%s] Lỗi hạ tầng Playwright -> dừng ngay không retry", self.domain)
+                    break
                 if "timeout" in detail_lower:
                     self.consecutive_timeouts += 1
                     if self.consecutive_timeouts >= self.max_consecutive_timeouts:

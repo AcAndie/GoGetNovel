@@ -714,6 +714,16 @@ async def verify_adapter(
         for idx, ch in enumerate(verified_chapters, start=1)
     ]
 
+    stripped_elements: list[dict[str, Any]] = []
+    seen_stripped: set[tuple[str, str, str]] = set()
+    for idx, ch in enumerate(verified_chapters, start=1):
+        for item in ch.extra.get("stripped_elements") or []:
+            key = (item.get("layer", ""), item.get("tag", ""), item.get("text", ""))
+            if key in seen_stripped:
+                continue
+            seen_stripped.add(key)
+            stripped_elements.append({"chapter": idx, **item})
+
     return {
         "status": "ok" if passed else "failed",
         "mode": mode,
@@ -723,6 +733,7 @@ async def verify_adapter(
         "checks": checks,
         "toc_summary": toc_summary,
         "chapters_verified": chapters_summary,
+        "stripped_elements": stripped_elements,
         "preview_files": preview_files,
         "frozen_dir": frozen_dir,
         "network_requests": getattr(fetcher, "network_requests", 0),

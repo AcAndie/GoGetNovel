@@ -169,9 +169,7 @@ class AdsFilter:
         }
         self._suspects: Counter[str] = Counter()
         self._file_counter: Counter[str] = Counter()
-        self._pending_review: dict[str, bool] = {}
         self._pending_suspects: list[str] = []
-        self._new_suspects: set[str] = set()
 
         canonical = domain.lower().removeprefix("www.")
         self._regex_patterns: list[re.Pattern[str]] = list(
@@ -181,10 +179,6 @@ class AdsFilter:
     @property
     def domain(self) -> str:
         return self._domain
-
-    @property
-    def keywords(self) -> set[str]:
-        return set(self._keywords)
 
     @property
     def pending_suspects(self) -> list[str]:
@@ -271,12 +265,7 @@ class AdsFilter:
 
         return "\n".join(cleaned)
 
-    def scan_edges_for_suspects(
-        self,
-        content: str,
-        chapter_url: str = "",
-        chapter_file: str = "",
-    ) -> None:
+    def scan_edges_for_suspects(self, content: str) -> None:
         """Quét 5 dòng đầu và 5 dòng cuối của chương để thống kê tần suất các dòng nghi vấn."""
         lines = [line.strip() for line in content.splitlines() if line.strip()]
         if not lines:
@@ -355,7 +344,6 @@ class AdsFilter:
             if count >= min_files:
                 seen.add(line)
                 result.append(line)
-                self._new_suspects.add(line)
             if len(result) >= max_results:
                 break
 
@@ -379,14 +367,6 @@ class AdsFilter:
             self._keywords.add(lo)
             added += 1
         return added
-
-    def save_pending_review(
-        self,
-        domain_slug: str,
-        verified_results: dict[str, bool] | None = None,
-    ) -> None:
-        if verified_results:
-            self._pending_review.update(verified_results)
 
     def save(self) -> None:
         """Lưu danh sách từ khóa quảng cáo xuống file data/ads_keywords.json bằng atomic write."""
@@ -458,8 +438,6 @@ class AdsFilter:
         cancelled: bool = False,
     ) -> int:
         """Cuối truyện: tự thêm ứng viên ≥ ngưỡng, ghi nhận dòng nghi vấn 3..(ngưỡng-1), hậu xử lý file đã ghi và lưu DB."""
-        domain_slug = self._domain.replace(".", "_")
-        verified_results: dict[str, bool] = {}
         newly_learned: list[str] = []
 
         auto_candidates, review_candidates = self.get_candidates_by_frequency(
@@ -471,7 +449,6 @@ class AdsFilter:
             added = self.apply_verified(auto_candidates, is_auto=True)
             for line in auto_candidates:
                 if line in self._keywords:
-                    verified_results[line] = True
                     newly_learned.append(line)
             if added > 0:
                 logger.info("[Ads] +%d từ khóa tự động học cho %s (%s)", added, self._domain, self.stats)
@@ -506,7 +483,6 @@ class AdsFilter:
                     output_dir,
                 )
 
-        self.save_pending_review(domain_slug, verified_results or None)
         await asyncio.to_thread(self.save)
         return removed_from_files
 

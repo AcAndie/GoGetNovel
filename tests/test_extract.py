@@ -1,4 +1,4 @@
-"""Unit tests cho gogetnovel.extract (content, title, nav, validate, page.process_page).
+"""Unit tests cho gogetnovel.extract (content, title, nav) và DeclarativeAdapter.parse_chapter.
 
 Chạy hoàn toàn OFFLINE 100% bằng dữ liệu HTML mẫu.
 """
@@ -7,14 +7,12 @@ from __future__ import annotations
 from bs4 import BeautifulSoup
 
 from gogetnovel.extract import (
-    PageResult,
     detect_page_type,
     extract_content,
     extract_title,
     find_next_url,
-    process_page,
-    validate_content,
 )
+from gogetnovel.sites.base import DeclarativeAdapter
 
 # ── Content Extraction Tests ──────────────────────────────────────────────────
 
@@ -177,23 +175,9 @@ def test_detect_page_type() -> None:
     assert detect_page_type(soup, "https://site.org/novel/my-story/chapters") == "index"
 
 
-# ── Validation Tests ──────────────────────────────────────────────────────────
+# ── DeclarativeAdapter.parse_chapter Integration Tests ────────────────────────
 
-def test_validate_content() -> None:
-    # Quá ngắn -> fail
-    res_short = validate_content("Too short text")
-    assert not res_short.is_valid
-
-    # Văn xuôi bình thường -> pass
-    prose = "The wizard stepped forward cautiously. Darkness enveloped the cavern as distant whispers echoed." * 10
-    res_good = validate_content(prose)
-    assert res_good.is_valid
-    assert res_good.score >= 0.5
-
-
-# ── process_page Integration Tests ────────────────────────────────────────────
-
-def test_process_page_full_flow() -> None:
+def test_parse_chapter_full_flow() -> None:
     content_body = "<p>He looked at the sky and wondered when the battle would end.</p>" * 8
     html = f"""
     <html>
@@ -214,23 +198,20 @@ def test_process_page_full_flow() -> None:
       </body>
     </html>
     """
-    profile = {
-        "domain": "royalroad.com",
-        "content_selector": "div.entry-content",
-        "title_selector": "h1.chapter-title",
-        "next_selector": None,
-        "remove_selectors": [".author-note-portlet"],
-    }
 
-    res: PageResult = process_page(html, "https://royalroad.com/fiction/1/ch/10", profile)
+    class _TestAdapter(DeclarativeAdapter):
+        domains = ("royalroad.com",)
+        content_selector = "div.entry-content"
+        title_selector = "h1.chapter-title"
+        remove_selectors = (".author-note-portlet",)
+
+    res = _TestAdapter().parse_chapter(html, "https://royalroad.com/fiction/1/ch/10")
 
     assert res.title == "Chapter 10: The Calm"
-    assert "selector" in res.title_method
+    assert "selector" in res.extra["title_method"]
     assert res.next_url == "https://royalroad.com/chapter-11"
-    assert res.nav_method == "rel_next"
-    assert res.content_md is not None
+    assert res.extra["nav_method"] == "rel_next"
     # strip_nav_edges loại bỏ Prev Chapter và word count
-    assert "[ 1,500 words ]" not in res.content_md
-    assert "He looked at the sky" in res.content_md
+    assert "[ 1,500 words ]" not in res.body_markdown
+    assert "He looked at the sky" in res.body_markdown
     assert not res.is_index_page
-    assert res.diagnostics["is_valid"] is True

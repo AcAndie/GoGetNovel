@@ -109,11 +109,11 @@ src/gogetnovel/
   storage.py                   # atomic_write_text/json, ProgressStore
   net/                         # http.py (curl_cffi + CF detect), browser.py (PlaywrightPool + fetch_with_xhr)
   html/                        # filter.py (CSS hidden watermark + generic noise), formatter.py, cleaner.py, ads.py
-  extract/                     # content.py, title.py, nav.py, validate.py, page.py (hàm thuần)
+  extract/                     # content.py, title.py, nav.py (hàm thuần)
   sites/                       # base.py (SiteAdapter, DeclarativeAdapter), registry.py, <domain>.py
   probe/                       # collector.py (Anti-Ban Safe-Probe), skeleton.py, verifier.py (C1–C5 offline/live)
   web/                         # start.py (heuristic + Webnovel fast-path), session.py (TOC-first + guards), runner.py
-  images/                      # stage.py, web.py, base.py
+  images/                      # stage.py, web.py
   writers/                     # obsidian.py, translation.py, raw.py, nav_injector.py, factory.py
 ```
 
@@ -148,5 +148,5 @@ python -m ruff check src tests tools
 2. **An toàn thăm dò Anti-Ban (`probe/`):** Cache-First (`0` request nếu trùng cache), Curl-Before-Playwright tuần tự, `concurrency = 1`, luôn chờ `get_probe_delay()` (>= 3–6s), Fail-Fast khi gặp 403/429/CF Turnstile/CAPTCHA, và `verify` mặc định 100% offline trên cache.
 3. **HTML & CSS (`html/filter.py`):** Luôn quét `<style>` tìm selector ẩn (`display:none`, `visibility:hidden`, `opacity:0`, `font-size:0`, `speak:never`) để xóa phần tử watermark trước khi bỏ thẻ `<style>`; bảo vệ tổ tiên selector (NAV-PROTECT); không xóa `<p>` theo class ngẫu nhiên; chỉ giữ selector rác phổ quát (noise riêng của site đặt trong `sites/<domain>.py`).
 4. **AdsFilter (`html/ads.py`):** Ngưỡng tự động `max(10, ceil(0.03 * total_chapters))`; không tự xóa dòng thoại/chuyển cảnh ngắn (`is_likely_dialogue_or_scene_break`) trừ khi có dấu hiệu URL/watermark.
-5. **Hàm thuần (`extract/page.py` & `sites/base.py`):** `process_page()`, `parse_toc()`, `parse_chapter()` không được gọi mạng, không ghi file, không side effect.
+5. **Hàm thuần (`extract/` & `sites/base.py`):** `parse_toc()`, `parse_chapter()` và các hàm trong `extract/` không được gọi mạng, không ghi file, không side effect.
 6. **Ctrl+C trên Windows:** Lưu tiến độ trong `asyncio.shield`, đóng pool có timeout, lọc lỗi pipe/transport khi thoát, tự heal `0000_Index.md` khi khởi động lại.

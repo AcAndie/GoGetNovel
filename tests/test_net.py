@@ -341,3 +341,21 @@ async def test_fetch_page_curl_exception_fallback_pw() -> None:
     assert status == 200
     assert "recovered via pw" in html
     pw_pool.fetch.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_fetch_page_403_playwright_error_no_double_call() -> None:
+    """Khi curl gặp 403 rồi Playwright fallback raise lỗi, không được gọi Playwright lần thứ 2."""
+    pool = MagicMock(spec=DomainSessionPool)
+    pool.is_cf_domain.return_value = False
+    pool.fetch = AsyncMock(return_value=(403, "Forbidden"))
+    pool.mark_cf_domain = MagicMock()
+
+    pw_pool = MagicMock(spec=PlaywrightPool)
+    pw_pool.fetch = AsyncMock(side_effect=RuntimeError("BrowserType.launch: Executable doesn't exist"))
+
+    with pytest.raises(RuntimeError, match="Executable doesn't exist"):
+        await fetch_page("https://royalroad.com/fiction/1", pool, pw_pool=pw_pool)
+
+    pool.fetch.assert_awaited_once()
+    pw_pool.fetch.assert_awaited_once()

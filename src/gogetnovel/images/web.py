@@ -1,4 +1,4 @@
-"""web.py — Tải ảnh qua HTTP sử dụng DomainSessionPool."""
+"""web.py — Tải ảnh qua HTTP sử dụng DomainSessionPool và nhận diện phần mở rộng ảnh."""
 from __future__ import annotations
 
 import asyncio
@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 from typing import Any
 
-from gogetnovel.images.base import ImageFetchStrategy, detect_image_extension
 from gogetnovel.models import ImageRef
 
 logger = logging.getLogger(__name__)
@@ -15,9 +14,38 @@ logger = logging.getLogger(__name__)
 MAX_IMAGE_SIZE: int = 5 * 1024 * 1024  # 5MB trần an toàn
 IMAGE_FETCH_CONCURRENCY: int = 5
 
+# Bảng ánh xạ Content-Type sang đuôi mở rộng file
+_CT_TO_EXT: dict[str, str] = {
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/svg+xml": ".svg",
+}
 
-class WebImageFetcher(ImageFetchStrategy):
-    """Chiến lược tải ảnh trực tiếp từ Web qua DomainSessionPool."""
+
+def detect_image_extension(content_type: str | None, magic_bytes: bytes) -> str:
+    """Xác định đuôi file ảnh (.jpg, .png, .webp, .gif) từ Content-Type hoặc magic bytes."""
+    if content_type:
+        ct = content_type.lower().split(";")[0].strip()
+        if ct in _CT_TO_EXT:
+            return _CT_TO_EXT[ct]
+
+    if magic_bytes.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if magic_bytes.startswith(b"\x89PNG"):
+        return ".png"
+    if magic_bytes.startswith(b"RIFF") and b"WEBP" in magic_bytes[:16]:
+        return ".webp"
+    if magic_bytes.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif"
+
+    return ".jpg"
+
+
+class WebImageFetcher:
+    """Tải ảnh trực tiếp từ Web qua DomainSessionPool."""
 
     def __init__(self, pool: Any, chapter_index: int) -> None:
         self.pool = pool

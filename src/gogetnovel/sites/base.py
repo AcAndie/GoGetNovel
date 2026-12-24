@@ -7,7 +7,6 @@ Tách biệt rõ hai pha để kiểm thử 100% offline:
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import re
 from collections.abc import Sequence
@@ -27,19 +26,12 @@ from gogetnovel.html.cleaner import (
 from gogetnovel.html.filter import prepare_soup
 from gogetnovel.html.formatter import MarkdownFormatter, resolve_image_url
 from gogetnovel.models import BookInfo, ChapterData, ChapterRef, FormattingRules, ImageRef
-from gogetnovel.net.http import (
-    CloudflareBlockedError,
-    DomainSessionPool,
-    HttpError,
-    RateLimitedError,
-    fetch_page,
-    is_cloudflare_challenge,
-)
+from gogetnovel.net.http import HttpError
 
 logger = logging.getLogger(__name__)
 
 
-# ── Fetcher Protocol & PoolFetcher ────────────────────────────────────────────
+# ── Fetcher Protocol ──────────────────────────────────────────────────────────
 
 @runtime_checkable
 class Fetcher(Protocol):
@@ -73,87 +65,6 @@ class Fetcher(Protocol):
     ) -> tuple[int, bytes, str | None]:
         """Tải dữ liệu nhị phân tại url, trả về (status_code, bytes, content_type)."""
         ...
-
-
-class PoolFetcher:
-    """Triển khai Fetcher bọc DomainSessionPool và PlaywrightPool."""
-
-    def __init__(
-        self,
-        pool: DomainSessionPool,
-        pw_pool: Any = None,
-        *,
-        timeout: float = 60.0,
-    ) -> None:
-        self.pool = pool
-        self.pw_pool = pw_pool
-        self.timeout = timeout
-
-    async def get_html(
-        self,
-        url: str,
-        *,
-        referer: str | None = None,
-        use_playwright: bool = False,
-    ) -> tuple[int, str]:
-        """Tải HTML qua fetch_page, kiểm tra 429/403/Cloudflare trước khi trả về."""
-        status, html = await fetch_page(
-            url,
-            self.pool,
-            pw_pool=self.pw_pool,
-            profile={"requires_playwright": use_playwright},
-            timeout=self.timeout,
-            referer=referer,
-        )
-
-        if status == 429:
-            raise RateLimitedError(url, status_code=429, detail="HTTP 429 rate limited")
-
-        if status == 403 or is_cloudflare_challenge(html):
-            detail = "Anti-bot reject (403)" if status == 403 else "Cloudflare challenge detected"
-            raise CloudflareBlockedError(url, status_code=status, detail=detail)
-
-        return status, html
-
-    async def get_json(
-        self,
-        url: str,
-        *,
-        referer: str | None = None,
-        use_playwright: bool = False,
-    ) -> tuple[int, Any]:
-        """Tải và giải mã JSON (hỗ trợ cả JSON bọc trong <pre> từ Playwright)."""
-        status, text = await self.get_html(
-            url,
-            referer=referer,
-            use_playwright=use_playwright,
-        )
-        if not text or not text.strip():
-            raise HttpError(f"Empty JSON response from {url} (status={status})")
-
-        stripped = text.strip()
-        try:
-            return status, json.loads(stripped)
-        except json.JSONDecodeError as orig_err:
-            if stripped.startswith("<"):
-                soup = await asyncio.to_thread(BeautifulSoup, stripped, "html.parser")
-                pre = soup.find("pre")
-                if pre is not None:
-                    pre_text = pre.get_text(strip=True)
-                    try:
-                        return status, json.loads(pre_text)
-                    except json.JSONDecodeError:
-                        pass
-            raise HttpError(f"Invalid JSON from {url}: {orig_err}") from None
-
-    async def get_bytes(
-        self,
-        url: str,
-        *,
-        referer: str | None = None,
-    ) -> tuple[int, bytes, str | None]:
-        """Tải dữ liệu nhị phân qua DomainSessionPool.fetch_bytes."""
-        return await self.pool.fetch_bytes(url, timeout=self.timeout, referer=referer)
 
 
 # ── SiteAdapter Base Class ────────────────────────────────────────────────────
@@ -408,12 +319,14 @@ class DeclarativeAdapter(SiteAdapter):
                 extra={"empty_html": True},
             )
 
+        stripped_log: list[dict[str, str]] = []
         soup = prepare_soup(
             html,
             remove_selectors=list(self.remove_selectors),
             content_selector=self.content_selector,
             title_selector=self.title_selector,
             next_selector=self.next_selector,
+            stripped_log=stripped_log,
         )
 
         is_index = (not self.is_chapter_url(url)) and (detect_page_type(soup, url) == "index")
@@ -432,7 +345,6 @@ class DeclarativeAdapter(SiteAdapter):
                 soup,
                 url,
                 profile={"formatting_rules": self.formatting_rules} if self.formatting_rules is not None else None,
-                source="web",
             )
             raw_md = extracted_md or ""
             images = extracted_imgs
@@ -469,6 +381,7 @@ class DeclarativeAdapter(SiteAdapter):
                 "nav_method": nav_method,
                 "content_method": content_method,
                 "cleaned_before_strip": cleaned_before_strip,
+                "stripped_elements": stripped_log,
             },
         )
 
@@ -476,6 +389,5 @@ class DeclarativeAdapter(SiteAdapter):
 __all__ = [
     "DeclarativeAdapter",
     "Fetcher",
-    "PoolFetcher",
     "SiteAdapter",
 ]
