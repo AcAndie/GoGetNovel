@@ -69,20 +69,23 @@ class PlaywrightPool:
             logger.error("[PW] Browser launch failed: %s", e)
             raise
 
-    async def fetch(
+    async def _fetch_internal(
         self,
         url: str,
         timeout: float = 60.0,
         referer: str | None = None,
-    ) -> tuple[int, str]:
-        """Tải trang web bằng Playwright headless browser.
-
-        Trả về (status_code, html).
-        """
+        *,
+        capture_xhr: bool = False,
+        max_snippet_chars: int = 2048,
+        max_entries: int = 30,
+    ) -> tuple[int, str, list[dict[str, Any]]]:
+        """Tải trang web bằng Playwright headless browser, tùy chọn bắt XHR/Fetch JSON."""
         async with self._semaphore:
             browser = await self._get_browser()
             page = None
             status = 200
+            xhr_entries: list[dict[str, Any]] = []
+            xhr_tasks: list[asyncio.Task[None]] = []
 
             try:
                 page = await browser.new_page()
@@ -101,6 +104,67 @@ class PlaywrightPool:
                 headers = make_headers(version, referer=referer)
                 await page.set_extra_http_headers(headers)
 
+                if capture_xhr:
+
+                    async def _read_xhr(resp: Any) -> None:
+                        try:
+                            resp_headers = getattr(resp, "headers", None) or {}
+                            if callable(resp_headers):
+                                resp_headers = resp_headers()
+                            content_type = str(
+                                resp_headers.get("content-type")
+                                or resp_headers.get("Content-Type")
+                                or ""
+                            )
+                            body = await resp.text()
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as xe:
+                            logger.debug("[PW] XHR read failed: %s", xe)
+                            return
+
+                        if not body:
+                            return
+                        is_json_ct = "json" in content_type.lower()
+                        stripped_body = body.lstrip()
+                        if not is_json_ct and not stripped_body.startswith(("{", "[")):
+                            return
+                        if len(xhr_entries) >= max_entries:
+                            return
+
+                        req = getattr(resp, "request", None)
+                        method = str(getattr(req, "method", "GET")) if req is not None else "GET"
+                        xhr_entries.append({
+                            "url": str(getattr(resp, "url", "")),
+                            "method": method,
+                            "status": int(getattr(resp, "status", 0)),
+                            "content_type": content_type,
+                            "body_snippet": body[:max_snippet_chars],
+                            "truncated": len(body) > max_snippet_chars,
+                        })
+
+                    def _on_response(resp: Any) -> None:
+                        if len(xhr_entries) + len(xhr_tasks) >= max_entries:
+                            return
+                        req = getattr(resp, "request", None)
+                        res_type = str(getattr(req, "resource_type", "")).lower() if req is not None else ""
+                        resp_headers = getattr(resp, "headers", None) or {}
+                        if callable(resp_headers):
+                            resp_headers = resp_headers()
+                        ct = str(
+                            resp_headers.get("content-type")
+                            or resp_headers.get("Content-Type")
+                            or ""
+                        ).lower()
+                        if res_type not in ("xhr", "fetch") and "json" not in ct:
+                            return
+                        resp_url = str(getattr(resp, "url", ""))
+                        if resp_url == url and "json" not in ct:
+                            return
+                        xhr_tasks.append(asyncio.create_task(_read_xhr(resp)))
+
+                    page.on("response", _on_response)
+
                 timeout_ms = int(timeout * 1000)
                 response = await page.goto(
                     url,
@@ -112,6 +176,8 @@ class PlaywrightPool:
 
                 # Chờ thêm 1.5s để nội dung lazy-load hoàn tất
                 await page.wait_for_timeout(1500)
+                if xhr_tasks:
+                    await asyncio.wait(xhr_tasks, timeout=3.0)
                 html = await page.content()
 
                 async with self._lock:
@@ -121,7 +187,7 @@ class PlaywrightPool:
                 if status == 429 and not (html or "").strip():
                     raise RateLimitedError(url, status_code=429, detail="HTML body is empty")
 
-                return status, html or ""
+                return status, html or "", xhr_entries
 
             except asyncio.CancelledError:
                 raise
@@ -131,6 +197,11 @@ class PlaywrightPool:
                 logger.warning("[PW] fetch failed for %s: %s", url, e)
                 raise
             finally:
+                for task in xhr_tasks:
+                    if not task.done():
+                        task.cancel()
+                if xhr_tasks:
+                    await asyncio.gather(*xhr_tasks, return_exceptions=True)
                 if page is not None:
                     try:
                         await page.close()
@@ -138,6 +209,43 @@ class PlaywrightPool:
                         raise
                     except Exception as ce:
                         logger.debug("[PW] page.close error: %s", ce)
+
+    async def fetch(
+        self,
+        url: str,
+        timeout: float = 60.0,
+        referer: str | None = None,
+    ) -> tuple[int, str]:
+        """Tải trang web bằng Playwright headless browser.
+
+        Trả về (status_code, html).
+        """
+        status, html, _ = await self._fetch_internal(
+            url,
+            timeout=timeout,
+            referer=referer,
+            capture_xhr=False,
+        )
+        return status, html
+
+    async def fetch_with_xhr(
+        self,
+        url: str,
+        timeout: float = 60.0,
+        referer: str | None = None,
+        *,
+        max_snippet_chars: int = 2048,
+        max_entries: int = 30,
+    ) -> tuple[int, str, list[dict[str, Any]]]:
+        """Tải trang web bằng Playwright và bắt các response XHR/Fetch JSON (cắt gọn <= 2KB)."""
+        return await self._fetch_internal(
+            url,
+            timeout=timeout,
+            referer=referer,
+            capture_xhr=True,
+            max_snippet_chars=max_snippet_chars,
+            max_entries=max_entries,
+        )
 
     async def close(self) -> None:
         """Đóng toàn bộ browser và engine Playwright."""

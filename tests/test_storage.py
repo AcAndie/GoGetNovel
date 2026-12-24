@@ -2,14 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from gogetnovel.models import SiteProfile, StoryState
+from gogetnovel.models import StoryState
 from gogetnovel.storage import (
-    ProfileStore,
     ProgressStore,
     async_atomic_write_json,
     async_atomic_write_text,
@@ -83,50 +81,6 @@ async def test_async_atomic_write_cleans_tmp_on_cancellation(tmp_path: Path, mon
 
     assert not target_file.exists()
     assert not tmp_file.exists(), "File .tmp phải được dọn sạch khi bị CancelledError"
-
-
-# ── Test ProfileStore ─────────────────────────────────────────────────────────
-
-async def test_profile_store_crud(tmp_path: Path) -> None:
-    """Kiểm tra các thao tác get/save/delete/has trong ProfileStore."""
-    profiles_file = tmp_path / "site_profiles.json"
-    store = ProfileStore(profiles_file)
-
-    assert await store.load_all() == {}
-    assert await store.get("royalroad.com") is None
-    assert await store.has("royalroad.com") is False
-
-    # 1. Lưu profile mới
-    p1 = SiteProfile(
-        domain="royalroad.com",
-        content_selector="div.chapter-content",
-        confidence=0.95,
-    )
-    await store.save(p1)
-
-    assert await store.has("royalroad.com") is True
-    # Thử fallback www.
-    got = await store.get("www.royalroad.com")
-    assert got is not None
-    assert got.content_selector == "div.chapter-content"
-
-    # 2. Xóa profile
-    deleted = await store.delete("royalroad.com")
-    assert deleted is True
-    assert await store.has("royalroad.com") is False
-
-
-def test_profile_is_fresh() -> None:
-    """Kiểm tra ProfileStore.is_fresh()."""
-    # 5 ngày trước -> fresh
-    recent_dt = (datetime.now(UTC) - timedelta(days=5)).isoformat()
-    fresh_profile = SiteProfile(domain="fresh.com", last_learned=recent_dt)
-    assert ProfileStore.is_fresh(fresh_profile, max_age_days=30) is True
-
-    # 45 ngày trước -> stale
-    old_dt = (datetime.now(UTC) - timedelta(days=45)).isoformat()
-    stale_profile = SiteProfile(domain="stale.com", last_learned=old_dt)
-    assert ProfileStore.is_fresh(stale_profile, max_age_days=30) is False
 
 
 # ── Test ProgressStore ────────────────────────────────────────────────────────

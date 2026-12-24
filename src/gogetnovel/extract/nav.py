@@ -8,8 +8,6 @@ from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup
 
-from gogetnovel.models import SiteProfile
-
 logger = logging.getLogger(__name__)
 
 # Regex nhận diện nút next (đa ngôn ngữ EN, VN, ES, ZH, JA, KO)
@@ -101,7 +99,7 @@ def detect_page_type(soup: BeautifulSoup, url: str) -> str:
 def find_next_url(
     soup: BeautifulSoup,
     current_url: str,
-    profile: SiteProfile | dict[str, Any] | None = None,
+    profile: dict[str, Any] | Any | None = None,
     *,
     allow_slug_increment: bool = True,
 ) -> tuple[str | None, str]:

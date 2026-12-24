@@ -1,8 +1,9 @@
-"""ScrapeSession: vòng lặp cào web thuần Python, đầy đủ guards và resume (0 AI API)."""
+"""ScrapeSession: vòng lặp cào web thuần Python dùng SiteAdapter (TOC-first + Next-link fallback)."""
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
@@ -10,26 +11,34 @@ from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urldefrag, urlparse
 
 from bs4 import BeautifulSoup
 
 from gogetnovel.extract.nav import find_next_url
-from gogetnovel.extract.page import process_page
 from gogetnovel.html.cleaner import strip_duplicate_title_header, strip_nav_edges
 from gogetnovel.images.stage import apply_image_stage
 from gogetnovel.images.web import WebImageFetcher
 from gogetnovel.log import IssueReporter
-from gogetnovel.models import CleanedChapter, RunConfig, SiteProfile, StoryState
+from gogetnovel.models import (
+    BookInfo,
+    ChapterData,
+    ChapterRef,
+    CleanedChapter,
+    RunConfig,
+    StoryState,
+)
 from gogetnovel.net.http import (
     CloudflareBlockedError,
+    HttpError,
     RateLimitedError,
     fetch_page,
     get_delay,
     is_cloudflare_challenge,
 )
+from gogetnovel.sites.base import SiteAdapter
+from gogetnovel.sites.registry import get_adapter
 from gogetnovel.storage import (
-    ProfileStore,
     ProgressStore,
     make_story_key,
     resolve_story_output_dir,
@@ -37,7 +46,6 @@ from gogetnovel.storage import (
 from gogetnovel.web.start import (
     build_story_id_regex,
     extract_story_title,
-    is_chapter_url,
     resolve_start_url,
     story_id_ok,
 )
@@ -112,6 +120,97 @@ def is_junk_page(html: str, status: int = 200) -> bool:
     return any(pattern.search(sample) for pattern in _JUNK_PATTERNS)
 
 
+def _norm_url(url: str | None) -> str:
+    """Chuẩn hóa URL để so khớp seen/TOC chính xác (bỏ fragment và dấu / cuối)."""
+    if not url:
+        return ""
+    defrag, _ = urldefrag(url.strip())
+    return defrag.rstrip("/")
+
+
+class _SessionFetcher:
+    """Triển khai Fetcher bọc DomainSessionPool / FakePool và prefetched_map của ScrapeSession."""
+
+    def __init__(
+        self,
+        pool: Any,
+        pw_pool: Any,
+        prefetched_map: dict[str, str],
+    ) -> None:
+        self._pool = pool
+        self._pw_pool = pw_pool
+        self._prefetched_map = prefetched_map
+
+    async def get_html(
+        self,
+        url: str,
+        *,
+        referer: str | None = None,
+        use_playwright: bool = False,
+    ) -> tuple[int, str]:
+        if url in self._prefetched_map:
+            return 200, self._prefetched_map.pop(url)
+
+        if hasattr(self._pool, "is_cf_domain"):
+            return await fetch_page(
+                url,
+                self._pool,
+                pw_pool=self._pw_pool,
+                profile={"requires_playwright": use_playwright},
+                referer=referer,
+            )
+
+        try:
+            res = await self._pool.fetch(url, referer=referer)
+        except TypeError:
+            res = await self._pool.fetch(url)
+
+        if isinstance(res, tuple) and len(res) == 2:
+            status, html = int(res[0]), str(res[1] or "")
+        else:
+            status = int(getattr(res, "status_code", 200))
+            html = str(getattr(res, "text", "") or "")
+
+        if status == 429 and not html.strip():
+            raise RateLimitedError(url, status_code=429, detail="HTML body is empty")
+        return status, html
+
+    async def get_json(
+        self,
+        url: str,
+        *,
+        referer: str | None = None,
+        use_playwright: bool = False,
+    ) -> tuple[int, Any]:
+        status, text = await self.get_html(url, referer=referer, use_playwright=use_playwright)
+        if not text or not text.strip():
+            raise HttpError(f"Empty JSON response from {url} (status={status})")
+
+        stripped = text.strip()
+        try:
+            return status, json.loads(stripped)
+        except json.JSONDecodeError as orig_err:
+            if stripped.startswith("<"):
+                soup = await asyncio.to_thread(BeautifulSoup, stripped, "html.parser")
+                pre = soup.find("pre")
+                if pre is not None:
+                    try:
+                        return status, json.loads(pre.get_text(strip=True))
+                    except json.JSONDecodeError:
+                        pass
+            raise HttpError(f"Invalid JSON from {url}: {orig_err}") from None
+
+    async def get_bytes(
+        self,
+        url: str,
+        *,
+        referer: str | None = None,
+    ) -> tuple[int, bytes, str | None]:
+        if hasattr(self._pool, "fetch_bytes"):
+            return await self._pool.fetch_bytes(url, referer=referer)
+        raise HttpError(f"Pool does not support fetch_bytes for {url}")
+
+
 # ── ScrapeSession ─────────────────────────────────────────────────────────────
 
 class ScrapeSession:
@@ -120,18 +219,19 @@ class ScrapeSession:
     def __init__(
         self,
         start_url: str,
-        profile: SiteProfile,
-        pool: Any,
+        adapter: SiteAdapter | None = None,
+        pool: Any = None,
         *,
         pw_pool: Any = None,
         progress_store: ProgressStore | None = None,
-        profile_store: ProfileStore | None = None,
         run_config: RunConfig | None = None,
         ads_filter: Any = None,
         issue_reporter: IssueReporter | None = None,
         writer: ChapterWriter | None = None,
         prefetched_chapters: list[tuple[str, str]] | dict[str, str] | None = None,
         story_key: str | None = None,
+        from_chapter: int | None = None,
+        to_chapter: int | None = None,
         max_chapters: int | None = None,
         max_empty_streak: int = MAX_EMPTY_STREAK,
         max_consecutive_errors: int = MAX_CONSECUTIVE_ERRORS,
@@ -140,13 +240,15 @@ class ScrapeSession:
         sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
         on_chapter_done: Callable[[], Any] | None = None,
     ) -> None:
+        if from_chapter is not None and to_chapter is not None and from_chapter > to_chapter:
+            raise ValueError(f"from_chapter ({from_chapter}) không thể lớn hơn to_chapter ({to_chapter})")
+
         self.start_url = start_url
         self.domain = urlparse(start_url).netloc.lower()
-        self.profile = profile
+        self.adapter: SiteAdapter = adapter if adapter is not None else get_adapter(start_url)
         self.pool = pool
         self.pw_pool = pw_pool
         self.progress_store = progress_store or ProgressStore()
-        self.profile_store = profile_store
         self.run_config = run_config or RunConfig()
         self.ads_filter = ads_filter
         self.issue_reporter = issue_reporter
@@ -160,7 +262,12 @@ class ScrapeSession:
         else:
             self.prefetched_map = {}
 
+        self._fetcher = _SessionFetcher(self.pool, self.pw_pool, self.prefetched_map)
+        self._uses_default_fetch_chapter = type(self.adapter).fetch_chapter is SiteAdapter.fetch_chapter
+
         self.story_key = story_key or make_story_key(start_url, self.run_config.output_dir)
+        self.from_chapter = from_chapter
+        self.to_chapter = to_chapter
         self.max_chapters = (
             max_chapters
             if max_chapters is not None
@@ -175,51 +282,147 @@ class ScrapeSession:
 
         self.state: StoryState = StoryState(story_key=self.story_key, start_url=start_url)
         self.visited_urls: set[str] = set()
+        self._visited_norm: set[str] = set()
         self.fingerprints: set[str] = set()
         self.output_dir: Path = Path(self.run_config.output_dir)
+
+        self.book_info: BookInfo | None = None
+        self._toc_mode: bool = False
+        self._toc_queue: list[tuple[int, ChapterRef]] = []
+        self._toc_reaches_end: bool = False
+        self._toc_fetched_network: bool = False
 
         self.consecutive_empty: int = 0
         self.consecutive_errors: int = 0
         self.consecutive_timeouts: int = 0
         self._initialized: bool = False
 
-    async def _fetch_raw(self, url: str, referer: str | None = None) -> tuple[int, str]:
-        """Tải trang qua fetch_page (nếu pool là DomainSessionPool) hoặc pool.fetch."""
-        if url in self.prefetched_map:
-            return 200, self.prefetched_map.pop(url)
+    def _init_runtime_components(self) -> None:
+        """Khởi tạo thư mục output, Writer, IssueReporter label và AdsFilter."""
+        self.output_dir = resolve_story_output_dir(self.state, self.run_config.output_dir)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        if self._custom_writer is None:
+            self.writer = build_writer(self.output_dir, self.run_config)
 
-        if hasattr(self.pool, "is_cf_domain"):
-            return await fetch_page(
-                url,
-                self.pool,
-                pw_pool=self.pw_pool,
-                profile=self.profile,
-                referer=referer,
-            )
+        story_display = (
+            self.state.story_name_clean
+            or self.state.story_title
+            or (self.book_info.title if self.book_info else None)
+            or self.domain
+        )
+        if self.issue_reporter:
+            self.issue_reporter.set_story_label(story_display)
 
-        res = await self.pool.fetch(url)
-        if isinstance(res, tuple) and len(res) == 2:
-            status, html = int(res[0]), str(res[1] or "")
-            if status == 429 and not html.strip():
-                raise RateLimitedError(url, status_code=429, detail="HTML body is empty")
-            return status, html
+        if self.ads_filter is not None:
+            if hasattr(self.ads_filter, "set_story_title"):
+                self.ads_filter.set_story_title(
+                    self.state.story_name_clean
+                    or self.state.story_title
+                    or (self.book_info.title if self.book_info else None)
+                )
+            if self.adapter.ads_keywords and hasattr(self.ads_filter, "apply_verified"):
+                self.ads_filter.apply_verified(list(self.adapter.ads_keywords))
 
-        status = int(getattr(res, "status_code", 200))
-        html = str(getattr(res, "text", "") or "")
-        if status == 429 and not html.strip():
-            raise RateLimitedError(url, status_code=429, detail="HTML body is empty")
-        return status, html
+    def _find_next_no_slug(self, html: str, url: str) -> str | None:
+        """Tìm next_url từ HTML hiện có mà không dùng slug_increment."""
+        soup = BeautifulSoup(html, "lxml")
+        next_sel = getattr(self.adapter, "next_selector", None)
+        nav_type = getattr(self.adapter, "nav_type", None)
+        next_url, _ = find_next_url(
+            soup,
+            url,
+            {"next_selector": next_sel, "nav_type": nav_type},
+            allow_slug_increment=False,
+        )
+        return next_url
 
     async def setup(self) -> str | None:
-        """Khởi tạo trạng thái truyện, tự động migrate progress v1, kiểm tra chương mới nếu đã hoàn thành."""
+        """Khởi tạo trạng thái truyện, ưu tiên TOC-first, fallback Next-link khi không có TOC."""
         self.state = await self.progress_store.load_or_create(
             self.start_url,
             story_key=self.story_key,
             base_output_dir=self.run_config.output_dir,
         )
         self.visited_urls, self.fingerprints = await self.progress_store.load_seen(self.state.story_key)
+        self._visited_norm = {_norm_url(u) for u in self.visited_urls if u}
 
-        # 1. Nếu truyện đã completed: kiểm tra chương mới từ URL cuối
+        self._toc_mode = False
+        self._toc_queue = []
+        self._toc_reaches_end = False
+        self._toc_fetched_network = False
+
+        # 1. Nhánh TOC-first (nếu adapter hỗ trợ và suy ra được URL mục lục)
+        if self.adapter.has_toc_support():
+            toc_url = self.adapter.to_toc_url(self.start_url)
+            if toc_url is not None:
+                was_prefetched = toc_url in self.prefetched_map
+                book: BookInfo | None = None
+                try:
+                    book = await self.adapter.fetch_toc(toc_url, self._fetcher)
+                except asyncio.CancelledError:
+                    raise
+                except CloudflareBlockedError as e:
+                    if self.issue_reporter:
+                        self.issue_reporter.report("BLOCKED", toc_url, detail=str(e)[:120])
+                    self._init_runtime_components()
+                    self._initialized = True
+                    return None
+                except RateLimitedError as e:
+                    if self.issue_reporter:
+                        self.issue_reporter.report("RATE_LIMITED", toc_url, detail=str(e)[:120])
+                    self._init_runtime_components()
+                    self._initialized = True
+                    return None
+                except Exception as e:
+                    logger.warning("[%s] Tải TOC thất bại cho %s: %s", self.domain, toc_url, e)
+
+                if book is not None and book.chapters:
+                    self._toc_mode = True
+                    self.book_info = book
+                    self._toc_fetched_network = not was_prefetched
+                    if book.title and not self.state.story_title:
+                        self.state.story_title = book.title
+
+                    all_items = [
+                        (ref.index if ref.index is not None else idx, ref)
+                        for idx, ref in enumerate(book.chapters, start=1)
+                    ]
+                    ranged_items = [
+                        (idx, ref)
+                        for idx, ref in all_items
+                        if (self.from_chapter is None or idx >= self.from_chapter)
+                        and (self.to_chapter is None or idx <= self.to_chapter)
+                    ]
+                    self._toc_reaches_end = (
+                        self.to_chapter is None or self.to_chapter >= all_items[-1][0]
+                    )
+                    self._toc_queue = [
+                        (idx, ref)
+                        for idx, ref in ranged_items
+                        if _norm_url(ref.url) not in self._visited_norm
+                    ]
+
+                    if self._toc_queue:
+                        if self.state.completed:
+                            logger.info(
+                                "[%s] Phát hiện %d chương mới trong TOC",
+                                self.domain,
+                                len(self._toc_queue),
+                            )
+                            self.state.completed = False
+                            self.state.completed_at = None
+                            self.state.completed_at_url = None
+                        self.state.current_url = self._toc_queue[0][1].url
+                    elif not self.state.completed and self._toc_reaches_end and self.from_chapter is None:
+                        self.state.mark_completed(all_items[-1][1].url)
+                        self.state.current_url = None
+
+                    self._init_runtime_components()
+                    await self.progress_store.save_state(self.state)
+                    self._initialized = True
+                    return self._toc_queue[0][1].url if self._toc_queue else None
+
+        # 2. Nhánh Next-link fallback: kiểm tra chương mới nếu truyện đã hoàn thành
         if self.state.completed:
             last_url = (
                 self.state.completed_at_url
@@ -229,13 +432,16 @@ class ScrapeSession:
             if last_url:
                 logger.info("[%s] Truyện đã hoàn thành — kiểm tra chương mới từ %s", self.domain, last_url)
                 try:
-                    status, html = await self._fetch_raw(last_url)
+                    status, html = await self._fetcher.get_html(
+                        last_url,
+                        use_playwright=self.adapter.requires_playwright,
+                    )
                     if html and not is_junk_page(html, status):
-                        soup = await asyncio.to_thread(BeautifulSoup, html, "lxml")
-                        next_url, _ = await asyncio.to_thread(find_next_url, soup, last_url, self.profile)
+                        chap_res = await asyncio.to_thread(self.adapter.parse_chapter, html, last_url)
+                        next_url = chap_res.next_url
                         if (
                             next_url
-                            and next_url not in self.visited_urls
+                            and _norm_url(next_url) not in self._visited_norm
                             and story_id_ok(next_url, self.state.story_id_regex)
                         ):
                             logger.info("[%s] Phát hiện chương mới: %s", self.domain, next_url)
@@ -253,7 +459,7 @@ class ScrapeSession:
                 self._initialized = True
                 return None
 
-        # 2. Xác định URL bắt đầu / resume
+        # 3. Xác định URL bắt đầu / resume cho Next-link mode
         if self.state.current_url:
             current_url = self.state.current_url
         else:
@@ -269,61 +475,54 @@ class ScrapeSession:
             current_url = resolved_url
             self.state.current_url = current_url
 
-        # 3. Khóa Story-ID regex để chống nhảy sang truyện khác
+        # 4. Khóa Story-ID regex để chống nhảy sang truyện khác
         if not self.state.story_id_locked:
             sid_regex = build_story_id_regex(current_url) or build_story_id_regex(self.start_url)
             if sid_regex:
                 self.state.story_id_regex = sid_regex
                 self.state.story_id_locked = True
 
-        # 4. Xác định thư mục output và tạo Writer
-        self.output_dir = resolve_story_output_dir(self.state, self.run_config.output_dir)
-        self.output_dir.mkdir(parents=True, exist_ok=True)
-        if self._custom_writer is None:
-            self.writer = build_writer(self.output_dir, self.run_config)
-
-        if self.issue_reporter:
-            label = (
-                self.state.story_name_clean
-                or self.state.story_title
-                or self.domain
-            )
-            self.issue_reporter.set_story_label(label)
-
-        if self.ads_filter is not None:
-            if hasattr(self.ads_filter, "set_story_title"):
-                self.ads_filter.set_story_title(
-                    self.state.story_name_clean or self.state.story_title
-                )
-            if hasattr(self.ads_filter, "inject_from_profile"):
-                self.ads_filter.inject_from_profile(self.profile)
-
+        self._init_runtime_components()
         await self.progress_store.save_state(self.state)
         self._initialized = True
         return current_url
 
-    async def step(self, url: str, *, prefetched_html: str | None = None) -> StepResult:
-        """Xử lý một chương đơn lẻ và trả về StepResult chứa Outcome enum."""
+    async def step(
+        self,
+        url: str,
+        *,
+        prefetched_html: str | None = None,
+        chapter_index: int | None = None,
+        fallback_title: str | None = None,
+    ) -> StepResult:
+        """Xử lý một chương đơn lẻ qua SiteAdapter và trả về StepResult."""
         if not self._initialized:
             await self.setup()
 
-        ch_hint = self.state.chapter_count + 1
+        target_index = chapter_index if chapter_index is not None else (self.state.chapter_count + 1)
+        norm_url = _norm_url(url)
 
-        # ── Guard 1: URL đã thăm khi bắt đầu -> tìm next thay vì cào lại ─────
-        if url in self.visited_urls:
+        # ── Guard 1: URL đã thăm -> tìm next (không dùng slug_increment) thay vì cào lại ──
+        if norm_url in self._visited_norm or url in self.visited_urls:
+            if self._toc_mode:
+                return StepResult(
+                    outcome=Outcome.DUPLICATE,
+                    url=url,
+                    next_url=None,
+                    chapter_num=self.state.chapter_count,
+                    detail="already_visited_url",
+                )
+
             try:
                 if prefetched_html is not None:
                     html = prefetched_html
                 else:
-                    _, html = await self._fetch_raw(url, referer=self.state.last_scraped_url)
-                soup = await asyncio.to_thread(BeautifulSoup, html, "lxml")
-                next_url, _ = await asyncio.to_thread(
-                    find_next_url,
-                    soup,
-                    url,
-                    self.profile,
-                    allow_slug_increment=False,
-                )
+                    _, html = await self._fetcher.get_html(
+                        url,
+                        referer=self.state.last_scraped_url,
+                        use_playwright=self.adapter.requires_playwright,
+                    )
+                next_url = await asyncio.to_thread(self._find_next_no_slug, html, url)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -332,7 +531,7 @@ class ScrapeSession:
 
             if (
                 next_url
-                and next_url not in self.visited_urls
+                and _norm_url(next_url) not in self._visited_norm
                 and story_id_ok(next_url, self.state.story_id_regex)
             ):
                 self.state.current_url = next_url
@@ -353,96 +552,131 @@ class ScrapeSession:
                 detail="already_visited_no_next",
             )
 
-        # ── Bước 1: Fetch HTML & xử lý lỗi mạng / 429 / 403 / Cloudflare ─────
+        # ── Bước 1: Tải & Parse chương qua SiteAdapter ───────────────────────
+        referer_url = self.state.last_scraped_url or (self.book_info.source_url if self.book_info else None)
+        raw_html: str | None = prefetched_html
+        chap_data: ChapterData
+
         try:
             if prefetched_html is not None:
                 status, html = 200, prefetched_html
+                chap_data = await asyncio.to_thread(self.adapter.parse_chapter, html, url)
+            elif self._uses_default_fetch_chapter:
+                status, html = await self._fetcher.get_html(
+                    url,
+                    referer=referer_url,
+                    use_playwright=self.adapter.requires_playwright,
+                )
+                raw_html = html
+
+                # Guard 2: HTTP 429 TRƯỚC is_junk_page
+                if status == 429:
+                    return StepResult(
+                        outcome=Outcome.RATE_LIMITED,
+                        url=url,
+                        chapter_num=target_index,
+                        detail=f"HTTP 429 rate limited: {url}",
+                    )
+
+                # Guard 3: 403 / Cloudflare / Junk page
+                if status == 403 or is_cloudflare_challenge(html):
+                    detail_msg = f"HTTP {status}" if status == 403 else "Cloudflare challenge"
+                    if self.issue_reporter:
+                        self.issue_reporter.report("BLOCKED", url, detail=detail_msg, chapter_num=target_index)
+                    return StepResult(
+                        outcome=Outcome.BLOCKED,
+                        url=url,
+                        chapter_num=target_index,
+                        detail=detail_msg,
+                    )
+
+                if not html or is_junk_page(html, status):
+                    return StepResult(
+                        outcome=Outcome.END,
+                        url=url,
+                        chapter_num=target_index,
+                        detail=f"junk_page (status={status})",
+                    )
+
+                chap_data = await asyncio.to_thread(self.adapter.parse_chapter, html, url)
             else:
-                status, html = await self._fetch_raw(url, referer=self.state.last_scraped_url)
+                chap_data = await self.adapter.fetch_chapter(url, self._fetcher, referer=referer_url)
+                status = int(chap_data.extra.get("status_code", 200))
+                if status == 429:
+                    return StepResult(
+                        outcome=Outcome.RATE_LIMITED,
+                        url=url,
+                        chapter_num=target_index,
+                        detail=f"HTTP 429 rate limited: {url}",
+                    )
+                if status == 403:
+                    if self.issue_reporter:
+                        self.issue_reporter.report("BLOCKED", url, detail="HTTP 403", chapter_num=target_index)
+                    return StepResult(
+                        outcome=Outcome.BLOCKED,
+                        url=url,
+                        chapter_num=target_index,
+                        detail="HTTP 403",
+                    )
+                if status >= 400 and not (chap_data.body_markdown or "").strip():
+                    return StepResult(
+                        outcome=Outcome.END,
+                        url=url,
+                        chapter_num=target_index,
+                        detail=f"http_error (status={status})",
+                    )
         except asyncio.CancelledError:
             raise
         except RateLimitedError as e:
             return StepResult(
                 outcome=Outcome.RATE_LIMITED,
                 url=url,
-                chapter_num=ch_hint,
+                chapter_num=target_index,
                 detail=str(e),
             )
         except CloudflareBlockedError as e:
             if self.issue_reporter:
-                self.issue_reporter.report("BLOCKED", url, detail=str(e)[:120], chapter_num=ch_hint)
+                self.issue_reporter.report("BLOCKED", url, detail=str(e)[:120], chapter_num=target_index)
             return StepResult(
                 outcome=Outcome.BLOCKED,
                 url=url,
-                chapter_num=ch_hint,
+                chapter_num=target_index,
                 detail=str(e),
             )
         except TimeoutError as e:
             return StepResult(
                 outcome=Outcome.ERROR,
                 url=url,
-                chapter_num=ch_hint,
+                chapter_num=target_index,
                 detail=f"[{url}] TimeoutError: {e}",
             )
         except Exception as e:
             err_msg = str(e) or repr(e)
             if any(kw in err_msg.lower() for kw in ("403", "captcha", "cloudflare", "blocked")):
                 if self.issue_reporter:
-                    self.issue_reporter.report("BLOCKED", url, detail=err_msg[:120], chapter_num=ch_hint)
+                    self.issue_reporter.report("BLOCKED", url, detail=err_msg[:120], chapter_num=target_index)
                 return StepResult(
                     outcome=Outcome.BLOCKED,
                     url=url,
-                    chapter_num=ch_hint,
+                    chapter_num=target_index,
                     detail=f"[{url}] {type(e).__name__}: {err_msg}",
                 )
             if "429" in err_msg:
                 return StepResult(
                     outcome=Outcome.RATE_LIMITED,
                     url=url,
-                    chapter_num=ch_hint,
+                    chapter_num=target_index,
                     detail=f"[{url}] HTTP 429: {err_msg}",
                 )
             return StepResult(
                 outcome=Outcome.ERROR,
                 url=url,
-                chapter_num=ch_hint,
+                chapter_num=target_index,
                 detail=f"[{url}] {type(e).__name__}: {err_msg}",
             )
 
-        # ── Guard 2: Kiểm tra HTTP 429 TRƯỚC is_junk_page ────────────────────
-        if status == 429:
-            return StepResult(
-                outcome=Outcome.RATE_LIMITED,
-                url=url,
-                chapter_num=ch_hint,
-                detail=f"HTTP 429 rate limited: {url}",
-            )
-
-        # ── Guard 3: Kiểm tra 403 / Cloudflare / Junk page ───────────────────
-        if status == 403 or is_cloudflare_challenge(html):
-            detail_msg = f"HTTP {status}" if status == 403 else "Cloudflare challenge"
-            if self.issue_reporter:
-                self.issue_reporter.report("BLOCKED", url, detail=detail_msg, chapter_num=ch_hint)
-            return StepResult(
-                outcome=Outcome.BLOCKED,
-                url=url,
-                chapter_num=ch_hint,
-                detail=detail_msg,
-            )
-
-        if not html or is_junk_page(html, status):
-            return StepResult(
-                outcome=Outcome.END,
-                url=url,
-                chapter_num=ch_hint,
-                detail=f"junk_page (status={status})",
-            )
-
-        # ── Bước 2: Chạy hàm thuần process_page qua asyncio.to_thread ────────
-        page_res = await asyncio.to_thread(process_page, html, url, self.profile, source="web")
-
-        # ── Guard 4: Trang index guard ───────────────────────────────────────
-        if not is_chapter_url(url, self.profile) and page_res.is_index_page:
+        # ── Guard 4: Trang index guard (chỉ áp dụng ở Next-link mode) ─────────
+        if not self._toc_mode and not self.adapter.is_chapter_url(url) and chap_data.is_index_page:
             logger.info("[%s] Trang index guard kích hoạt tại %s -> đánh dấu hoàn thành", self.domain, url)
             self.state.mark_completed(url)
             self.state.current_url = None
@@ -455,11 +689,11 @@ class ScrapeSession:
                 detail="index_page_guard",
             )
 
-        content = page_res.content_md
-        title = page_res.title or "Unknown Title"
-        title_method = page_res.title_method
-        next_url = page_res.next_url
-        nav_method = page_res.nav_method
+        content = chap_data.body_markdown
+        title = chap_data.title or fallback_title or "Unknown Title"
+        title_method = str(chap_data.extra.get("title_method") or "")
+        next_url = chap_data.next_url
+        nav_method = str(chap_data.extra.get("nav_method") or "")
 
         # ── Guard 5: Nội dung rỗng (<100 ký tự) ──────────────────────────────
         if not content or len(content.strip()) < 100:
@@ -468,23 +702,26 @@ class ScrapeSession:
                     "CONTENT_SUSPICIOUS",
                     url,
                     detail="pipeline returned <100 chars",
-                    chapter_num=ch_hint,
+                    chapter_num=target_index,
                 )
-                if not next_url:
+                if not self._toc_mode and not next_url:
                     self.issue_reporter.report(
                         "NEXT_URL_MISSING",
                         url,
                         detail="Empty-content chapter",
-                        chapter_num=ch_hint,
+                        chapter_num=target_index,
                     )
 
-            if (
-                next_url
-                and next_url not in self.visited_urls
-                and story_id_ok(next_url, self.state.story_id_regex)
-            ):
-                self.state.current_url = next_url
-                await self.progress_store.save_state(self.state)
+            if not self._toc_mode:
+                if (
+                    next_url
+                    and _norm_url(next_url) not in self._visited_norm
+                    and story_id_ok(next_url, self.state.story_id_regex)
+                ):
+                    self.state.current_url = next_url
+                    await self.progress_store.save_state(self.state)
+                else:
+                    next_url = None
             else:
                 next_url = None
 
@@ -492,17 +729,13 @@ class ScrapeSession:
                 outcome=Outcome.EMPTY,
                 url=url,
                 next_url=next_url,
-                chapter_num=ch_hint,
+                chapter_num=target_index,
                 detail="empty_content",
             )
 
-        # ── Bước 3: AdsFilter 2-pass & strip_nav_edges & Title deduplication ─
+        # ── Bước 2: AdsFilter 2-pass & strip_nav_edges & Title deduplication ─
         if self.ads_filter is not None and hasattr(self.ads_filter, "filter"):
-            base_for_ads = (
-                page_res.diagnostics.get("cleaned_before_strip")
-                if page_res.content_md is not None
-                else None
-            ) or content
+            base_for_ads = chap_data.extra.get("cleaned_before_strip") or content
             content = self.ads_filter.filter(base_for_ads, chapter_url=url)
 
         stripped = await asyncio.to_thread(strip_nav_edges, content)
@@ -517,7 +750,7 @@ class ScrapeSession:
                 "TITLE_FALLBACK",
                 url,
                 detail=f"Title='{title}' — URL slug fallback",
-                chapter_num=ch_hint,
+                chapter_num=target_index,
             )
 
         content = strip_duplicate_title_header(content, title)
@@ -525,8 +758,10 @@ class ScrapeSession:
         # ── Guard 6: Phát hiện trùng fingerprint nội dung (chương khóa/lỗi) ─
         fp = make_fingerprint(content)
         if fp in self.fingerprints:
-            logger.info("[%s] Phát hiện trùng fingerprint tại %s -> tìm next không dùng slug_increment", self.domain, url)
+            logger.info("[%s] Phát hiện trùng fingerprint tại %s -> bỏ qua không ghi đè", self.domain, url)
             self.visited_urls.add(url)
+            if norm_url:
+                self._visited_norm.add(norm_url)
             await self.progress_store.record_seen(
                 self.state.story_key,
                 url,
@@ -534,20 +769,22 @@ class ScrapeSession:
                 chapter_num=self.state.chapter_count,
             )
 
-            dup_next = next_url if nav_method != "slug_increment" else None
-            if not dup_next:
-                soup = await asyncio.to_thread(BeautifulSoup, html, "lxml")
-                dup_next, _ = await asyncio.to_thread(
-                    find_next_url,
-                    soup,
-                    url,
-                    self.profile,
-                    allow_slug_increment=False,
+            if self._toc_mode:
+                return StepResult(
+                    outcome=Outcome.DUPLICATE,
+                    url=url,
+                    next_url=None,
+                    chapter_num=self.state.chapter_count,
+                    detail="duplicate_fingerprint",
                 )
+
+            dup_next = next_url if nav_method != "slug_increment" else None
+            if not dup_next and raw_html:
+                dup_next = await asyncio.to_thread(self._find_next_no_slug, raw_html, url)
 
             if (
                 dup_next
-                and dup_next not in self.visited_urls
+                and _norm_url(dup_next) not in self._visited_norm
                 and story_id_ok(dup_next, self.state.story_id_regex)
             ):
                 self.state.current_url = dup_next
@@ -568,9 +805,14 @@ class ScrapeSession:
                 detail="duplicate_fingerprint_no_next",
             )
 
-        # ── Bước 4: Cập nhật story_title ở chương 1 nếu chưa có ──────────────
-        if not self.state.story_title and not self.state.story_name_clean and self.state.chapter_count == 0:
-            soup_for_title = await asyncio.to_thread(BeautifulSoup, html, "lxml")
+        # ── Bước 3: Cập nhật story_title ở chương 1 nếu chưa có ──────────────
+        if (
+            not self.state.story_title
+            and not self.state.story_name_clean
+            and self.state.chapter_count == 0
+            and raw_html
+        ):
+            soup_for_title = await asyncio.to_thread(BeautifulSoup, raw_html, "lxml")
             title_tag = soup_for_title.find("title")
             if title_tag:
                 candidate_st = extract_story_title(title_tag.get_text(strip=True))
@@ -579,30 +821,42 @@ class ScrapeSession:
                     if self.ads_filter is not None and hasattr(self.ads_filter, "set_story_title"):
                         self.ads_filter.set_story_title(candidate_st)
 
-        # ── Bước 5: Image stage & Ghi file chương ────────────────────────────
-        chapter_num = self.state.chapter_count + 1
-        if page_res.images:
-            strategy = WebImageFetcher(self.pool, chapter_num) if self.run_config.download_images else None
+        # ── Bước 4: Image stage & Ghi file chương ────────────────────────────
+        if chap_data.images:
+            strategy = WebImageFetcher(self.pool, target_index) if self.run_config.download_images else None
             content = await apply_image_stage(
                 content=content,
-                image_refs=page_res.images,
+                image_refs=chap_data.images,
                 strategy=strategy,
                 run_config=self.run_config,
                 out_dir=self.output_dir,
-                chapter_num=chapter_num,
+                chapter_num=target_index,
             )
 
         if self.writer is None:
             self.writer = build_writer(self.output_dir, self.run_config)
 
-        story_display = self.state.story_name_clean or self.state.story_title or ""
+        story_display = (
+            self.state.story_name_clean
+            or self.state.story_title
+            or (self.book_info.title if self.book_info else "")
+            or ""
+        )
+        metadata: dict[str, Any] = {"story_name": story_display}
+        author = self.book_info.author if self.book_info else None
+        language = (self.book_info.language if self.book_info else None) or self.adapter.language
+        if author:
+            metadata["author"] = author
+        if language:
+            metadata["language"] = language
+
         chapter_dto = CleanedChapter(
-            index=chapter_num,
+            index=target_index,
             title=title,
             body_markdown=content,
-            images=list(page_res.images),
+            images=list(chap_data.images),
             source_url=url,
-            metadata={"story_title": story_display},
+            metadata=metadata,
         )
         filepath = await self.writer.write(chapter_dto)
 
@@ -612,27 +866,39 @@ class ScrapeSession:
         # ── Guard 7: Chỉ thêm fingerprint / tăng chapter_count SAU KHI ghi file thành công ─
         self.fingerprints.add(fp)
         self.visited_urls.add(url)
-        self.state.chapter_count = chapter_num
+        if norm_url:
+            self._visited_norm.add(norm_url)
+        self.state.chapter_count += 1
         self.state.last_title = title
         self.state.last_scraped_url = url
         await self.progress_store.record_seen(
             self.state.story_key,
             url,
             fingerprint=fp,
-            chapter_num=chapter_num,
+            chapter_num=target_index,
         )
 
         if self.issue_reporter:
             self.issue_reporter.mark_chapter_ok()
 
-        # ── Bước 6: Kiểm tra next_url cho chương kế tiếp ─────────────────────
+        if self._toc_mode:
+            return StepResult(
+                outcome=Outcome.WROTE,
+                url=url,
+                next_url=None,
+                chapter_num=target_index,
+                title=title,
+                filepath=filepath,
+            )
+
+        # ── Bước 5 (Next-link mode): Kiểm tra next_url cho chương kế tiếp ────
         if not next_url:
             if self.issue_reporter:
                 self.issue_reporter.report(
                     "NEXT_URL_MISSING",
                     url,
-                    detail="Selector and heuristic navigation found no next URL",
-                    chapter_num=chapter_num,
+                    detail="Adapter navigation found no next URL",
+                    chapter_num=target_index,
                 )
             self.state.mark_completed(url)
             self.state.current_url = None
@@ -641,7 +907,7 @@ class ScrapeSession:
                 outcome=Outcome.WROTE,
                 url=url,
                 next_url=None,
-                chapter_num=chapter_num,
+                chapter_num=target_index,
                 title=title,
                 filepath=filepath,
                 detail="completed_no_next_url",
@@ -656,14 +922,14 @@ class ScrapeSession:
                 outcome=Outcome.WROTE,
                 url=url,
                 next_url=None,
-                chapter_num=chapter_num,
+                chapter_num=target_index,
                 title=title,
                 filepath=filepath,
                 detail="stopped_story_id_guard",
             )
 
         # Guard 9: next_url đã thăm -> dừng
-        if next_url in self.visited_urls:
+        if _norm_url(next_url) in self._visited_norm or next_url in self.visited_urls:
             logger.info("[%s] next_url đã thăm (%s) -> dừng vòng lặp", self.domain, next_url)
             self.state.current_url = None
             await self.progress_store.save_state(self.state)
@@ -671,7 +937,7 @@ class ScrapeSession:
                 outcome=Outcome.WROTE,
                 url=url,
                 next_url=None,
-                chapter_num=chapter_num,
+                chapter_num=target_index,
                 title=title,
                 filepath=filepath,
                 detail="stopped_next_url_already_visited",
@@ -683,134 +949,233 @@ class ScrapeSession:
             outcome=Outcome.WROTE,
             url=url,
             next_url=next_url,
-            chapter_num=chapter_num,
+            chapter_num=target_index,
             title=title,
             filepath=filepath,
         )
 
+    async def _run_toc_loop(self) -> None:
+        """Vòng lặp cào theo danh sách chương TOC-first với đầy đủ guards."""
+        pos = 0
+        written_this_run = 0
+        aborted = False
+
+        while pos < len(self._toc_queue) and written_this_run < self.max_chapters:
+            ch_idx, ref = self._toc_queue[pos]
+            chap_url = ref.url
+
+            should_delay = (pos > 0 or self._toc_fetched_network) and chap_url not in self.prefetched_map
+            if should_delay:
+                delay = get_delay(chap_url)
+                if delay > 0:
+                    await self.sleep_fn(delay)
+
+            step_res = await self.step(
+                chap_url,
+                chapter_index=ch_idx,
+                fallback_title=ref.title or None,
+            )
+            outcome = step_res.outcome
+            logger.info(
+                "[%s] TOC Step kết quả: %s (ch=%s, detail=%s)",
+                self.domain,
+                outcome,
+                step_res.chapter_num,
+                step_res.detail,
+            )
+
+            if outcome == Outcome.WROTE:
+                self.consecutive_empty = 0
+                self.consecutive_errors = 0
+                self.consecutive_timeouts = 0
+                written_this_run += 1
+                if self.on_chapter_done is not None:
+                    cb_res = self.on_chapter_done()
+                    if asyncio.iscoroutine(cb_res) or hasattr(cb_res, "__await__"):
+                        await cb_res
+                pos += 1
+                self.state.current_url = self._toc_queue[pos][1].url if pos < len(self._toc_queue) else None
+                await self.progress_store.save_state(self.state)
+
+            elif outcome == Outcome.DUPLICATE:
+                self.consecutive_errors = 0
+                self.consecutive_timeouts = 0
+                pos += 1
+                self.state.current_url = self._toc_queue[pos][1].url if pos < len(self._toc_queue) else None
+                await self.progress_store.save_state(self.state)
+
+            elif outcome == Outcome.EMPTY:
+                self.consecutive_errors = 0
+                self.consecutive_timeouts = 0
+                self.consecutive_empty += 1
+                if self.consecutive_empty >= self.max_empty_streak:
+                    logger.warning("[%s] Chạm ngưỡng %d chương rỗng liên tiếp -> dừng", self.domain, self.max_empty_streak)
+                    if self.issue_reporter:
+                        self.issue_reporter.report(
+                            "EMPTY_STREAK",
+                            chap_url,
+                            detail=f"{self.max_empty_streak} consecutive empty chapters.",
+                            chapter_num=ch_idx,
+                        )
+                    await self.progress_store.save_state(self.state)
+                    aborted = True
+                    break
+                pos += 1
+
+            elif outcome in (Outcome.END, Outcome.BLOCKED):
+                aborted = True
+                break
+
+            elif outcome == Outcome.RATE_LIMITED:
+                self.consecutive_errors += 1
+                if self.consecutive_errors >= self.max_consecutive_errors:
+                    logger.warning("[%s] Chạm ngưỡng %d lỗi 429 liên tiếp -> dừng", self.domain, self.max_consecutive_errors)
+                    aborted = True
+                    break
+                idx = min(self.consecutive_errors - 1, len(EMPTY_BACKOFF_SCHEDULE) - 1)
+                await self.sleep_fn(EMPTY_BACKOFF_SCHEDULE[idx])
+
+            elif outcome == Outcome.ERROR:
+                detail_lower = (step_res.detail or "").lower()
+                if "timeout" in detail_lower:
+                    self.consecutive_timeouts += 1
+                    if self.consecutive_timeouts >= self.max_consecutive_timeouts:
+                        logger.warning("[%s] Chạm ngưỡng %d lần timeout liên tiếp -> dừng", self.domain, self.max_consecutive_timeouts)
+                        aborted = True
+                        break
+                    await self.sleep_fn(self.timeout_backoff_base * self.consecutive_timeouts)
+                else:
+                    self.consecutive_errors += 1
+                    if self.consecutive_errors >= self.max_consecutive_errors:
+                        logger.warning("[%s] Chạm ngưỡng %d lỗi liên tiếp -> dừng", self.domain, self.max_consecutive_errors)
+                        aborted = True
+                        break
+                    await self.sleep_fn(self.timeout_backoff_base)
+
+        if not aborted and pos >= len(self._toc_queue):
+            self.state.current_url = None
+            if self._toc_reaches_end and self.from_chapter is None and self._toc_queue:
+                self.state.mark_completed(self._toc_queue[-1][1].url)
+            await self.progress_store.save_state(self.state)
+
+    async def _run_next_link_loop(self, start_url: str) -> None:
+        """Vòng lặp cào tuần tự theo next_url fallback với đầy đủ guards."""
+        current_url: str | None = start_url
+        first_step = True
+
+        while (
+            current_url
+            and self.state.chapter_count < self.max_chapters
+            and not self.state.completed
+        ):
+            should_delay = (
+                not first_step or self.state.chapter_count > 0
+            ) and current_url not in self.prefetched_map
+            if should_delay:
+                delay = get_delay(current_url)
+                if delay > 0:
+                    await self.sleep_fn(delay)
+            first_step = False
+
+            step_res = await self.step(current_url)
+            outcome = step_res.outcome
+            logger.info(
+                "[%s] Step kết quả: %s (ch=%s, detail=%s, next=%s)",
+                self.domain,
+                outcome,
+                step_res.chapter_num,
+                step_res.detail,
+                step_res.next_url,
+            )
+
+            if outcome == Outcome.WROTE:
+                self.consecutive_empty = 0
+                self.consecutive_errors = 0
+                self.consecutive_timeouts = 0
+                if self.on_chapter_done is not None:
+                    cb_res = self.on_chapter_done()
+                    if asyncio.iscoroutine(cb_res) or hasattr(cb_res, "__await__"):
+                        await cb_res
+                if self.to_chapter is not None and self.state.chapter_count >= self.to_chapter:
+                    break
+                current_url = step_res.next_url
+
+            elif outcome == Outcome.DUPLICATE:
+                self.consecutive_errors = 0
+                self.consecutive_timeouts = 0
+                current_url = step_res.next_url
+
+            elif outcome == Outcome.EMPTY:
+                self.consecutive_errors = 0
+                self.consecutive_timeouts = 0
+                self.consecutive_empty += 1
+                if self.consecutive_empty >= self.max_empty_streak:
+                    logger.warning("[%s] Chạm ngưỡng %d chương rỗng liên tiếp -> dừng", self.domain, self.max_empty_streak)
+                    if self.issue_reporter:
+                        self.issue_reporter.report(
+                            "EMPTY_STREAK",
+                            current_url,
+                            detail=f"{self.max_empty_streak} consecutive empty chapters.",
+                            chapter_num=self.state.chapter_count + 1,
+                        )
+                    await self.progress_store.save_state(self.state)
+                    break
+
+                if not step_res.next_url:
+                    break
+                current_url = step_res.next_url
+
+            elif outcome in (Outcome.END, Outcome.BLOCKED):
+                break
+
+            elif outcome == Outcome.RATE_LIMITED:
+                self.consecutive_errors += 1
+                if self.consecutive_errors >= self.max_consecutive_errors:
+                    logger.warning("[%s] Chạm ngưỡng %d lỗi 429 liên tiếp -> dừng", self.domain, self.max_consecutive_errors)
+                    break
+                idx = min(self.consecutive_errors - 1, len(EMPTY_BACKOFF_SCHEDULE) - 1)
+                await self.sleep_fn(EMPTY_BACKOFF_SCHEDULE[idx])
+
+            elif outcome == Outcome.ERROR:
+                detail_lower = (step_res.detail or "").lower()
+                if "timeout" in detail_lower:
+                    self.consecutive_timeouts += 1
+                    if self.consecutive_timeouts >= self.max_consecutive_timeouts:
+                        logger.warning("[%s] Chạm ngưỡng %d lần timeout liên tiếp -> dừng", self.domain, self.max_consecutive_timeouts)
+                        break
+                    await self.sleep_fn(self.timeout_backoff_base * self.consecutive_timeouts)
+                else:
+                    self.consecutive_errors += 1
+                    if self.consecutive_errors >= self.max_consecutive_errors:
+                        logger.warning("[%s] Chạm ngưỡng %d lỗi liên tiếp -> dừng", self.domain, self.max_consecutive_errors)
+                        break
+                    await self.sleep_fn(self.timeout_backoff_base)
+
     async def run(self) -> StoryState:
-        """Chạy toàn bộ vòng lặp cào truyện với đầy đủ các guard và bảo vệ Ctrl+C."""
+        """Chạy toàn bộ vòng lặp cào truyện (TOC-first hoặc Next-link fallback) kèm bảo vệ Ctrl+C."""
         current_url = await self.setup()
         if not current_url:
+            if self.issue_reporter:
+                self.issue_reporter.summarize(self.state.chapter_count)
             return self.state
 
-        first_step = True
         cancelled = False
         try:
-            while (
-                current_url
-                and self.state.chapter_count < self.max_chapters
-                and not self.state.completed
-            ):
+            try:
+                if self._toc_mode:
+                    await self._run_toc_loop()
+                else:
+                    await self._run_next_link_loop(current_url)
+            except asyncio.CancelledError:
+                cancelled = True
                 try:
-                    should_delay = (
-                        not first_step or self.state.chapter_count > 0
-                    ) and current_url not in self.prefetched_map
-                    if should_delay:
-                        delay = get_delay(current_url)
-                        if delay > 0:
-                            await self.sleep_fn(delay)
-                    first_step = False
-
-                    step_res = await self.step(current_url)
-                    outcome = step_res.outcome
-                    logger.info(
-                        "[%s] Step kết quả: %s (ch=%s, detail=%s, next=%s)",
-                        self.domain,
-                        outcome,
-                        step_res.chapter_num,
-                        step_res.detail,
-                        step_res.next_url,
+                    await asyncio.wait_for(
+                        asyncio.shield(self.progress_store.save_state(self.state)),
+                        timeout=_CANCEL_SAVE_TIMEOUT_SEC,
                     )
-
-                    if outcome == Outcome.WROTE:
-                        self.consecutive_empty = 0
-                        self.consecutive_errors = 0
-                        self.consecutive_timeouts = 0
-                        if self.on_chapter_done is not None:
-                            cb_res = self.on_chapter_done()
-                            if asyncio.iscoroutine(cb_res) or hasattr(cb_res, "__await__"):
-                                await cb_res
-                        current_url = step_res.next_url
-
-                    elif outcome == Outcome.DUPLICATE:
-                        self.consecutive_errors = 0
-                        self.consecutive_timeouts = 0
-                        current_url = step_res.next_url
-
-                    elif outcome == Outcome.EMPTY:
-                        self.consecutive_errors = 0
-                        self.consecutive_timeouts = 0
-                        self.consecutive_empty += 1
-                        if self.consecutive_empty >= self.max_empty_streak:
-                            logger.warning(
-                                "[%s] Chạm ngưỡng %d chương rỗng liên tiếp -> dừng",
-                                self.domain,
-                                self.max_empty_streak,
-                            )
-                            if self.issue_reporter:
-                                self.issue_reporter.report(
-                                    "EMPTY_STREAK",
-                                    current_url,
-                                    detail=f"{self.max_empty_streak} consecutive empty chapters.",
-                                    chapter_num=self.state.chapter_count + 1,
-                                )
-                            await self.progress_store.save_state(self.state)
-                            break
-
-                        if not step_res.next_url:
-                            break
-                        current_url = step_res.next_url
-
-                    elif outcome in (Outcome.END, Outcome.BLOCKED):
-                        break
-
-                    elif outcome == Outcome.RATE_LIMITED:
-                        self.consecutive_errors += 1
-                        if self.consecutive_errors >= self.max_consecutive_errors:
-                            logger.warning(
-                                "[%s] Chạm ngưỡng %d lỗi 429 liên tiếp -> dừng",
-                                self.domain,
-                                self.max_consecutive_errors,
-                            )
-                            break
-                        idx = min(self.consecutive_errors - 1, len(EMPTY_BACKOFF_SCHEDULE) - 1)
-                        await self.sleep_fn(EMPTY_BACKOFF_SCHEDULE[idx])
-
-                    elif outcome == Outcome.ERROR:
-                        detail_lower = (step_res.detail or "").lower()
-                        if "timeout" in detail_lower:
-                            self.consecutive_timeouts += 1
-                            if self.consecutive_timeouts >= self.max_consecutive_timeouts:
-                                logger.warning(
-                                    "[%s] Chạm ngưỡng %d lần timeout liên tiếp -> dừng",
-                                    self.domain,
-                                    self.max_consecutive_timeouts,
-                                )
-                                break
-                            await self.sleep_fn(self.timeout_backoff_base * self.consecutive_timeouts)
-                        else:
-                            self.consecutive_errors += 1
-                            if self.consecutive_errors >= self.max_consecutive_errors:
-                                logger.warning(
-                                    "[%s] Chạm ngưỡng %d lỗi liên tiếp -> dừng",
-                                    self.domain,
-                                    self.max_consecutive_errors,
-                                )
-                                break
-                            await self.sleep_fn(self.timeout_backoff_base)
-
-                except asyncio.CancelledError:
-                    cancelled = True
-                    try:
-                        await asyncio.wait_for(
-                            asyncio.shield(self.progress_store.save_state(self.state)),
-                            timeout=_CANCEL_SAVE_TIMEOUT_SEC,
-                        )
-                    except (TimeoutError, Exception) as save_err:
-                        logger.warning("[%s] Lưu tiến độ khi cancel gặp lỗi: %s", self.domain, save_err)
-                    raise
-
+                except (TimeoutError, Exception) as save_err:
+                    logger.warning("[%s] Lưu tiến độ khi cancel gặp lỗi: %s", self.domain, save_err)
+                raise
         finally:
             if self.issue_reporter:
                 self.issue_reporter.summarize(self.state.chapter_count)
@@ -824,6 +1189,7 @@ class ScrapeSession:
                     story_display = (
                         self.state.story_name_clean
                         or self.state.story_title
+                        or (self.book_info.title if self.book_info else None)
                         or self.domain
                     )
                     await asyncio.wait_for(
@@ -840,8 +1206,6 @@ class ScrapeSession:
                     await asyncio.wait_for(
                         asyncio.shield(
                             self.ads_filter.finalize(
-                                profile=self.profile,
-                                profile_store=self.profile_store,
                                 output_dir=self.output_dir,
                                 total_chapters=self.state.chapter_count,
                                 cancelled=cancelled,

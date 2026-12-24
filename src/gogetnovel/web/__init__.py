@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 from gogetnovel.web.runner import (
-    ProfileMissingError,
-    apply_relearn,
+    AdapterMissingError,
     close_pools,
     is_valid_url,
     normalize_domain,
@@ -37,6 +36,7 @@ from gogetnovel.web.start import (
 )
 
 __all__ = [
+    "AdapterMissingError",
     "ClassificationStore",
     "EMPTY_BACKOFF_SCHEDULE",
     "MAX_CHAPTERS",
@@ -45,11 +45,9 @@ __all__ = [
     "MAX_EMPTY_STREAK",
     "MIN_CACHE_CONFIDENCE",
     "Outcome",
-    "ProfileMissingError",
     "ScrapeSession",
     "StepResult",
     "TIMEOUT_BACKOFF_BASE",
-    "apply_relearn",
     "build_story_id_regex",
     "classify_url",
     "close_pools",

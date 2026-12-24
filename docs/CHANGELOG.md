@@ -1,6 +1,25 @@
 # Changelog
 
-All notable changes to Cào Text. Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning per [Semantic Versioning](https://semver.org/).
+All notable changes to GoGetNovel (formerly Cào Text). Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versioning per [Semantic Versioning](https://semver.org/).
+
+---
+
+## [3.0.0] — 2026-12-02
+
+Rebuilt GoGetNovel around the **Core Engine + Python `SiteAdapter` + Anti-Ban AI Skill** architecture with zero LLM API keys inside Python runtime.
+
+### Added
+- **Site Adapter Layer (`src/gogetnovel/sites/`)** — Introduced `Fetcher` protocol (`PoolFetcher`), `SiteAdapter`, `DeclarativeAdapter`, and auto-discovering `SiteRegistry` (`sites/<domain>.py`, supporting dotted filenames) along with `ChapterRef`, `BookInfo`, and `ChapterData` models.
+- **Anti-Ban Safe-Probe & Verification (`src/gogetnovel/probe/`)** — Added `probe_site` (Cache-First `0` requests on hit, Curl-Before-Playwright sequential fetch, `concurrency=1`, `>= 3–6s` jitter delay + natural `Referer`, Fail-Fast on `403`/`429`/CF Turnstile/CAPTCHA, `<= 2KB` XHR JSON capture via `PlaywrightPool.fetch_with_xhr`) and `verify_adapter` (100% offline `C1`–`C5` contract verification + Obsidian preview rendering, optional single `--live` check, and `--freeze` offline test fixtures).
+- **TOC-First Scraping & Range Controls (`web/session.py`, `cli.py`)** — Upgraded `ScrapeSession` to prioritize `fetch_toc()` with `--from`/`--to` chapter ranges, diff-based new chapter resume, and next-link fallback while preserving all 5 safety invariants.
+- **New CLI & AI Skill** — Replaced legacy CLI commands with `probe`, `verify`, `run` (`--from`/`--to`), `sites`, and `status`; rewrote `.agents/skills/gogetnovel/` (`SKILL.md` and `references/adapter-guide.md`) around the Anti-Ban Safe-Probe protocol.
+
+### Fixed
+- **IssueReporter wiring & Obsidian metadata (`web/runner.py`, `web/session.py`)** — Instantiated per-story `IssueReporter` writing real scraping failures to `Vault/_Scraper/issues.md`, passed `story_name`/`author`/`language` into `CleanedChapter.metadata`, and updated default log headers from `Cào Text` to `GoGetNovel`.
+
+### Removed
+- Removed legacy JSON `SiteProfile` flow (`src/gogetnovel/learn/`, `SiteProfile`, `ProfileStore`, `LearningSettings`, `ProfileMissingError`, `apply_relearn`, `tests/test_learn_*.py`, and `.agents/skills/gogetnovel/references/profile-guide.md`).
+- Separated site-specific noise selectors (FanFiction.net, RoyalRoad, Webnovel) out of global `KNOWN_NOISE_SELECTORS` in `html/filter.py` while keeping all universal CSS/visibility/obfuscation/NAV-PROTECT rules.
 
 ---
 

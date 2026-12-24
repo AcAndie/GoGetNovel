@@ -1,4 +1,4 @@
-"""tests/test_web_session.py — Kiểm tra ScrapeSession, Outcome enum, guards và AdsFilter (0 AI API)."""
+"""tests/test_web_session.py — Kiểm tra ScrapeSession (TOC-first + Next-link), guards và AdsFilter."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,8 +13,9 @@ from gogetnovel.html.ads import (
     is_valid_ads_keyword,
 )
 from gogetnovel.log import IssueReporter
-from gogetnovel.models import RunConfig, SiteProfile
-from gogetnovel.storage import ProfileStore, ProgressStore
+from gogetnovel.models import RunConfig
+from gogetnovel.sites.base import DeclarativeAdapter
+from gogetnovel.storage import ProgressStore
 from gogetnovel.web.session import (
     Outcome,
     ScrapeSession,
@@ -65,14 +66,47 @@ def _make_chapter_html(
 """
 
 
-def _default_profile(domain: str = "example.com") -> SiteProfile:
-    return SiteProfile(
-        domain=domain,
-        content_selector="div.chapter-content",
-        title_selector="h1.chap-title",
-        next_selector="a.btn-next",
-        nav_type="selector",
-    )
+def _make_toc_html(
+    title: str,
+    author: str,
+    chapters: list[tuple[str, str]],
+) -> str:
+    items = "\n".join(f'<li><a href="{u}">{t}</a></li>' for u, t in chapters)
+    return f"""<!DOCTYPE html>
+<html>
+<head><title>{title}</title></head>
+<body>
+    <h1 class="book-title">{title}</h1>
+    <span class="book-author">{author}</span>
+    <ul class="toc-list">
+        {items}
+    </ul>
+</body>
+</html>
+"""
+
+
+class _NextOnlyExampleAdapter(DeclarativeAdapter):
+    domains = ("example.com",)
+    content_selector = "div.chapter-content"
+    title_selector = "h1.chap-title"
+    next_selector = "a.btn-next"
+    nav_type = "selector"
+
+
+class _RoyalRoadExampleAdapter(_NextOnlyExampleAdapter):
+    domains = ("royalroad.com",)
+
+
+class _TocExampleAdapter(DeclarativeAdapter):
+    domains = ("toc-example.com",)
+    language = "en"
+    toc_title_selector = "h1.book-title"
+    toc_author_selector = ".book-author"
+    toc_chapter_selector = "ul.toc-list li a"
+    content_selector = "div.chapter-content"
+    title_selector = "h1.chap-title"
+    next_selector = "a.btn-next"
 
 
 async def _noop_sleep(_: float) -> None:
@@ -96,7 +130,7 @@ def test_make_fingerprint_and_is_junk_page() -> None:
 
 @pytest.mark.asyncio
 async def test_scrape_session_happy_path_and_index_generation(tmp_path: Path) -> None:
-    """Cào 3 chương liên tiếp -> Outcome.WROTE, tạo file .md + 0000_Index.md, đánh dấu completed."""
+    """Cào 3 chương liên tiếp (Next-link fallback) -> tạo file .md + 0000_Index.md, đánh dấu completed."""
     ch1_url = "https://example.com/fiction/100/chapter/1"
     ch2_url = "https://example.com/fiction/100/chapter/2"
     ch3_url = "https://example.com/fiction/100/chapter/3"
@@ -113,7 +147,7 @@ async def test_scrape_session_happy_path_and_index_generation(tmp_path: Path) ->
 
     session = ScrapeSession(
         start_url=ch1_url,
-        profile=_default_profile(),
+        adapter=_NextOnlyExampleAdapter(),
         pool=pool,
         progress_store=progress_store,
         run_config=run_cfg,
@@ -130,6 +164,142 @@ async def test_scrape_session_happy_path_and_index_generation(tmp_path: Path) ->
     names = [f.name for f in md_files]
     assert "0000_Index.md" in names
     assert len(md_files) == 4
+
+    ch1_text = (session.output_dir / "0001_Awakening.md").read_text(encoding="utf-8")
+    assert "story_name: 'Test Novel'" in ch1_text
+
+
+@pytest.mark.asyncio
+async def test_scrape_session_toc_first_frontmatter_and_metadata(tmp_path: Path) -> None:
+    """TOC-first: bóc BookInfo, truyền đầy đủ story_name, author, language vào frontmatter và 0000_Index.md."""
+    toc_url = "https://toc-example.com/novel/77"
+    ch1_url = "https://toc-example.com/novel/77/chapter-1"
+    ch2_url = "https://toc-example.com/novel/77/chapter-2"
+
+    pool = FakePool({
+        toc_url: (
+            200,
+            _make_toc_html(
+                "Starforged Chronicle",
+                "Arthur Pendelton",
+                [(ch1_url, "Chapter 1: Spark"), (ch2_url, "Chapter 2: Ember")],
+            ),
+        ),
+        ch1_url: (200, _make_chapter_html("Chapter 1: Spark", "Chapter one unique star prose " * 10)),
+        ch2_url: (200, _make_chapter_html("Chapter 2: Ember", "Chapter two unique ember prose " * 10)),
+    })
+
+    progress_store = ProgressStore(base_dir=tmp_path / "progress")
+    run_cfg = RunConfig.create_for_mode("obsidian", str(tmp_path / "output"))
+
+    session = ScrapeSession(
+        start_url=toc_url,
+        adapter=_TocExampleAdapter(),
+        pool=pool,
+        progress_store=progress_store,
+        run_config=run_cfg,
+        sleep_fn=_noop_sleep,
+    )
+    state = await session.run()
+
+    assert state.chapter_count == 2
+    assert state.completed is True
+    assert state.story_title == "Starforged Chronicle"
+
+    ch1_file = session.output_dir / "0001_Spark.md"
+    assert ch1_file.exists()
+    ch1_text = ch1_file.read_text(encoding="utf-8")
+    assert "story_name: 'Starforged Chronicle'" in ch1_text
+    assert "author: 'Arthur Pendelton'" in ch1_text
+    assert "language: 'en'" in ch1_text
+
+    idx_text = (session.output_dir / "0000_Index.md").read_text(encoding="utf-8")
+    assert "# Starforged Chronicle" in idx_text
+    assert "0001_Spark.md" in idx_text
+    assert "0002_Ember.md" in idx_text
+
+
+@pytest.mark.asyncio
+async def test_scrape_session_toc_range_resume_and_new_chapter_diff(tmp_path: Path) -> None:
+    """TOC-first: hỗ trợ from_chapter/to_chapter, resume qua seen.jsonl và diff chương mới khi completed."""
+    toc_url = "https://toc-example.com/novel/88"
+    ch_urls = [f"https://toc-example.com/novel/88/chapter-{i}" for i in range(1, 5)]
+    pages: dict[str, tuple[int, str]] = {
+        toc_url: (
+            200,
+            _make_toc_html(
+                "Chronicle 88",
+                "Writer B",
+                [(ch_urls[i], f"Chapter {i + 1}: Part {i + 1}") for i in range(4)],
+            ),
+        ),
+    }
+    for i, u in enumerate(ch_urls, start=1):
+        pages[u] = (200, _make_chapter_html(f"Chapter {i}: Part {i}", f"Unique content for chapter {i} " * 10))
+
+    pool = FakePool(pages)
+    prog_store = ProgressStore(base_dir=tmp_path / "progress")
+    run_cfg = RunConfig.create_for_mode("obsidian", str(tmp_path / "output"))
+
+    # 1. Chạy khoảng 2..3
+    s1 = ScrapeSession(
+        start_url=toc_url,
+        adapter=_TocExampleAdapter(),
+        pool=pool,
+        progress_store=prog_store,
+        run_config=run_cfg,
+        from_chapter=2,
+        to_chapter=3,
+        sleep_fn=_noop_sleep,
+    )
+    st1 = await s1.run()
+    assert st1.chapter_count == 2
+    assert st1.completed is False
+    assert (s1.output_dir / "0002_Part_2.md").exists()
+    assert (s1.output_dir / "0003_Part_3.md").exists()
+    assert not (s1.output_dir / "0001_Part_1.md").exists()
+
+    # 2. Chạy lại toàn bộ -> bỏ qua ch2, ch3 nhờ seen.jsonl, chỉ cào ch1 và ch4 -> completed=True
+    pool.calls.clear()
+    s2 = ScrapeSession(
+        start_url=toc_url,
+        adapter=_TocExampleAdapter(),
+        pool=pool,
+        progress_store=prog_store,
+        run_config=run_cfg,
+        sleep_fn=_noop_sleep,
+    )
+    st2 = await s2.run()
+    assert st2.chapter_count == 4
+    assert st2.completed is True
+    assert pool.calls == [toc_url, ch_urls[0], ch_urls[3]]
+
+    # 3. TOC có thêm chương 5 -> diff phát hiện chương mới, chỉ cào đúng chương 5
+    ch5_url = "https://toc-example.com/novel/88/chapter-5"
+    pages[toc_url] = (
+        200,
+        _make_toc_html(
+            "Chronicle 88",
+            "Writer B",
+            [(u, f"Chapter {idx}: Part {idx}") for idx, u in enumerate([*ch_urls, ch5_url], start=1)],
+        ),
+    )
+    pages[ch5_url] = (200, _make_chapter_html("Chapter 5: Part 5", "Brand new fifth chapter prose " * 10))
+    pool.calls.clear()
+
+    s3 = ScrapeSession(
+        start_url=toc_url,
+        adapter=_TocExampleAdapter(),
+        pool=pool,
+        progress_store=prog_store,
+        run_config=run_cfg,
+        sleep_fn=_noop_sleep,
+    )
+    st3 = await s3.run()
+    assert st3.chapter_count == 5
+    assert st3.completed is True
+    assert pool.calls == [toc_url, ch5_url]
+    assert (s3.output_dir / "0005_Part_5.md").exists()
 
 
 @pytest.mark.asyncio
@@ -153,7 +323,7 @@ async def test_scrape_session_guards_duplicate_and_story_id(tmp_path: Path) -> N
 
     session = ScrapeSession(
         start_url=ch1_url,
-        profile=_default_profile(),
+        adapter=_NextOnlyExampleAdapter(),
         pool=pool,
         progress_store=progress_store,
         run_config=run_cfg,
@@ -208,7 +378,7 @@ async def test_scrape_session_guards_empty_streak_429_blocked_and_index(tmp_path
 
     session = ScrapeSession(
         start_url=ch1_url,
-        profile=_default_profile(),
+        adapter=_NextOnlyExampleAdapter(),
         pool=pool,
         progress_store=progress_store,
         issue_reporter=reporter,
@@ -238,7 +408,7 @@ async def test_scrape_session_guards_empty_streak_429_blocked_and_index(tmp_path
 
     empty_session = ScrapeSession(
         start_url="https://example.com/fiction/200/chapter/1",
-        profile=_default_profile(),
+        adapter=_NextOnlyExampleAdapter(),
         pool=FakePool(empty_pages),
         progress_store=progress_store,
         issue_reporter=reporter,
@@ -274,7 +444,7 @@ def test_ads_filter_validation_and_threshold_rules() -> None:
 
 @pytest.mark.asyncio
 async def test_scrape_session_ads_filter_rule_based_two_pass_and_finalize(tmp_path: Path) -> None:
-    """Kiểm tra AdsFilter 2-pass, builtin watermark, tự học ≥10 lần, giữ thoại ngắn và pending_suspects."""
+    """Kiểm tra AdsFilter 2-pass, builtin watermark, tự học >=10 lần, giữ thoại ngắn và pending_suspects."""
     pages: dict[str, tuple[int, str]] = {}
     ad_edge_1 = "Support the author by reading on Royal Road"
     nav_edge = "Previous Chapter | Next Chapter"
@@ -318,18 +488,15 @@ async def test_scrape_session_ads_filter_rule_based_two_pass_and_finalize(tmp_pa
     ads_db_path = tmp_path / "ads_keywords.json"
     ads_filter = AdsFilter.load("www.royalroad.com", ads_db_file=ads_db_path)
 
-    profile = _default_profile("www.royalroad.com")
-    profile_store = ProfileStore(tmp_path / "site_profiles.json")
     progress_store = ProgressStore(base_dir=tmp_path / "progress")
     out_root = tmp_path / "output"
     run_cfg = RunConfig.create_for_mode("raw", str(out_root))
 
     session = ScrapeSession(
         start_url="https://www.royalroad.com/fiction/500/chapter/1",
-        profile=profile,
+        adapter=_RoyalRoadExampleAdapter(),
         pool=FakePool(pages),
         progress_store=progress_store,
-        profile_store=profile_store,
         ads_filter=ads_filter,
         run_config=run_cfg,
         sleep_fn=_noop_sleep,
@@ -346,15 +513,10 @@ async def test_scrape_session_ads_filter_rule_based_two_pass_and_finalize(tmp_pa
         assert ad_edge_1.lower() not in text.lower()
         assert nav_edge.lower() not in text.lower()
         assert ad_edge_2.lower() not in text.lower()
-        # auto_ad xuất hiện 11 lần >= 10 -> bị tự động học và hậu xử lý xóa khỏi mọi file
         assert auto_ad.lower() not in text.lower()
-        # Câu thoại ngắn phải được bảo vệ nguyên vẹn!
         assert safe_dialogue in text
 
-    # low_freq_suspect (4 lần) chưa tự xóa mà nằm trong pending_suspects
     assert low_freq_suspect.lower() in ads_filter.pending_suspects
-
-    saved_prof = await profile_store.get("www.royalroad.com")
-    assert saved_prof is not None
-    assert auto_ad.lower() in saved_prof.ads_keywords_learned
     assert ads_db_path.exists()
+    saved_ads = ads_db_path.read_text(encoding="utf-8")
+    assert auto_ad.lower() in saved_ads

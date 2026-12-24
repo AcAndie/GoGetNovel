@@ -1,4 +1,4 @@
-"""tests/test_cli.py — Kiểm thử toàn diện CLI đa lệnh con của GoGetNovel v3 (offline 100%)."""
+"""tests/test_cli.py — Kiểm thử toàn diện CLI GoGetNovel v3 (probe, verify, run, sites, status)."""
 from __future__ import annotations
 
 import json
@@ -10,23 +10,29 @@ import pytest
 
 import gogetnovel
 from gogetnovel.cli import main, normalize_argv
-from gogetnovel.models import SiteProfile, StoryState
+from gogetnovel.models import StoryState
 from gogetnovel.settings import Settings, set_settings
-from gogetnovel.storage import ProfileStore, ProgressStore
-from gogetnovel.web.runner import ProfileMissingError
+from gogetnovel.sites.base import DeclarativeAdapter
+from gogetnovel.sites.registry import AdapterMissingError, _default_registry, register_adapter
+from gogetnovel.storage import ProgressStore
 
 
 @pytest.fixture(autouse=True)
-def _reset_settings_singleton() -> Any:
+def _reset_settings_and_registry() -> Any:
     set_settings(None)
+    snapshot = dict(_default_registry._adapters)
+    discovered = _default_registry._discovered
     yield
     set_settings(None)
+    _default_registry._adapters.clear()
+    _default_registry._adapters.update(snapshot)
+    _default_registry._discovered = discovered
 
 
 def _setup_test_settings(tmp_path: Path) -> Settings:
     cfg = Settings()
     cfg.paths.data_dir = str(tmp_path / "data")
-    cfg.paths.learn_cache_dir = str(tmp_path / "data" / "learn_cache")
+    cfg.paths.probe_dir = str(tmp_path / "data" / "probe")
     cfg.paths.output_dir = str(tmp_path / "output")
     cfg.output.dir = str(tmp_path / "output")
     cfg.paths.progress_dir = str(tmp_path / "progress")
@@ -37,7 +43,7 @@ def _setup_test_settings(tmp_path: Path) -> Settings:
 
 
 def test_version_and_help(capsys: pytest.CaptureFixture[str]) -> None:
-    """Kiểm tra --version và --help cho GoGetNovel v3."""
+    """Kiểm tra --version và --help cho GoGetNovel v3 với 5 subcommands mới."""
     assert gogetnovel.__version__ == "3.0.0"
 
     with pytest.raises(SystemExit) as exc_help:
@@ -45,10 +51,8 @@ def test_version_and_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert exc_help.value.code == 0
     out_help = capsys.readouterr().out
     assert "gogetnovel" in out_help
-    assert "collect" in out_help
-    assert "test" in out_help
-    assert "save" in out_help
-    assert "run" in out_help
+    for sub in ("probe", "verify", "run", "sites", "status"):
+        assert sub in out_help
 
     with pytest.raises(SystemExit) as exc_ver:
         main(["--version"])
@@ -62,44 +66,43 @@ def test_normalize_argv_defaults_to_run() -> None:
     assert normalize_argv(["--output-mode", "translate"]) == ["run", "--output-mode", "translate"]
     assert normalize_argv(["links.md"]) == ["run", "links.md"]
     assert normalize_argv(["https://example.com/ch1"]) == ["run", "https://example.com/ch1"]
-    assert normalize_argv(["collect", "https://example.com/ch1"]) == ["collect", "https://example.com/ch1"]
+    assert normalize_argv(["probe", "https://example.com/book"]) == ["probe", "https://example.com/book"]
+    assert normalize_argv(["verify", "example.com"]) == ["verify", "example.com"]
+    assert normalize_argv(["sites", "--json"]) == ["sites", "--json"]
+    assert normalize_argv(["status", "--json"]) == ["status", "--json"]
     assert normalize_argv(["--help"]) == ["--help"]
 
 
-def test_cli_profiles_list_and_delete(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Kiểm tra lệnh `profiles --json` và `profiles --delete`."""
-    cfg = _setup_test_settings(tmp_path)
-    p_file = Path(cfg.profiles_file)
-    p_file.parent.mkdir(parents=True, exist_ok=True)
-    p_file.write_text(
-        json.dumps({
-            "royalroad.com": SiteProfile(
-                domain="royalroad.com",
-                content_selector="div.chapter-inner",
-                title_selector="h1",
-            ).model_dump(),
-        }),
-        encoding="utf-8",
-    )
+def test_cli_sites_json_and_text(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Kiểm tra lệnh `sites --json` và dạng chữ thường."""
+    _setup_test_settings(tmp_path)
 
-    rc = main(["profiles", "--json"])
+    class _DemoCliAdapter(DeclarativeAdapter):
+        domains = ("cli-demo.example",)
+        language = "en"
+        toc_chapter_selector = "ul.toc a"
+        content_selector = "div.content"
+
+    register_adapter(_DemoCliAdapter)
+
+    rc = main(["sites", "--json"])
     assert rc == 0
-    data = json.loads(capsys.readouterr().out)
-    assert data["count"] == 1
-    assert data["profiles"][0]["domain"] == "royalroad.com"
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["count"] >= 1
+    matching = [s for s in payload["sites"] if "cli-demo.example" in s["domains"]]
+    assert len(matching) == 1
+    assert matching[0]["supports_toc"] is True
 
-    rc_del = main(["profiles", "--delete", "www.royalroad.com", "--json"])
-    assert rc_del == 0
-    del_data = json.loads(capsys.readouterr().out)
-    assert del_data["deleted"] is True
-
-    rc_after = main(["profiles", "--json"])
-    assert rc_after == 0
-    assert json.loads(capsys.readouterr().out)["count"] == 0
+    rc_text = main(["sites"])
+    assert rc_text == 0
+    assert "cli-demo.example" in capsys.readouterr().out
 
 
 def test_cli_status_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Kiểm tra lệnh `status --json` báo cáo profiles, progress và issues."""
+    """Kiểm tra lệnh `status --json` báo cáo sites, progress và issues."""
     cfg = _setup_test_settings(tmp_path)
     prog_story = Path(cfg.paths.progress_dir) / "example_story_123"
     prog_story.mkdir(parents=True, exist_ok=True)
@@ -113,116 +116,173 @@ def test_cli_status_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
         }),
         encoding="utf-8",
     )
-    Path(cfg.paths.issues_file).write_text("# Issue Log\n\n- Sample warning\n", encoding="utf-8")
+    Path(cfg.paths.issues_file).write_text("# Issue Log — GoGetNovel\n\n- Sample warning\n", encoding="utf-8")
 
     rc = main(["status", "--json"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["profiles_count"] == 0
+    assert "sites_count" in payload
+    assert "site_domains" in payload
     assert payload["stories_count"] == 1
     assert payload["stories"][0]["story_title"] == "Test Story"
     assert payload["stories"][0]["chapter_count"] == 12
     assert len(payload["issues_preview"]) == 2
 
 
-def test_cli_collect_test_save_roundtrip(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Kiểm tra trọn vẹn CLI `collect --json` -> viết draft -> `test --json` -> `save --json`."""
-    cfg = _setup_test_settings(tmp_path)
+def test_cli_probe_and_verify_offline_and_live_roundtrip(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Kiểm tra trọn vòng `probe --json` (cache-first + 429 blocked) -> `verify` offline -> `verify --live`."""
+    _setup_test_settings(tmp_path)
 
-    class MockPool:
+    async def _noop_sleep(_: float) -> None:
+        return None
+
+    class _MockPool:
         def __init__(self, *a: Any, **kw: Any) -> None:
             pass
 
-        def is_cf_domain(self, _d: str) -> bool:
-            return False
-
         async def fetch(self, url: str, **kw: Any) -> tuple[int, str]:
-            idx = int(url.rsplit("-", 1)[-1])
-            nxt = f"https://example.org/story/ch-{idx + 1}" if idx < 4 else None
-            nxt_tag = f'<a class="next" href="{nxt}">Next</a>' if nxt else ""
-            prose = f"Long valid narrative prose for chapter {idx} exploring ancient ruins. " * 6
+            if "blocked429" in url:
+                return 429, ""
+            if url.endswith("/book/1"):
+                return (
+                    200,
+                    "<html><head><title>CLI Tale | Royal Road</title></head><body>"
+                    "<h1 class='book-title'>CLI Tale</h1>"
+                    "<div class='synopsis'>" + ("Long synopsis text. " * 35) + "</div>"
+                    "<ul class='toc'>"
+                    "<li><a href='https://cli-probe.example/book/1/chapter-1'>Chapter 1: Dawn</a></li>"
+                    "<li><a href='https://cli-probe.example/book/1/chapter-2'>Chapter 2: Dusk</a></li>"
+                    "</ul></body></html>",
+                )
+            idx = 1 if url.endswith("chapter-1") else 2
+            nxt = "<a class='next' href='https://cli-probe.example/book/1/chapter-2'>Next</a>" if idx == 1 else ""
+            prose = f"Long valid narrative prose for chapter {idx} exploring ancient ruins. " * 8
             return (
                 200,
-                f"<html><head><title>Chapter {idx} | My Story</title></head><body>"
-                f'<h1 class="t">Chapter {idx}: Part {idx}</h1>'
-                f'<div class="c"><p>{prose}</p><p>Second prose paragraph in chapter {idx}.</p></div>'
-                f"{nxt_tag}</body></html>",
+                f"<html><head><title>Chapter {idx} | CLI Tale</title></head><body>"
+                f"<h1 class='t'>Chapter {idx}: Part {idx}</h1>"
+                f"<div class='c'><p>{prose}</p><p>Second prose paragraph in chapter {idx}.</p></div>"
+                f"{nxt}</body></html>",
             )
 
         async def close_all(self) -> None:
             pass
 
     mock_pw = MagicMock()
-    mock_pw.fetch = AsyncMock(return_value=(200, ""))
     mock_pw.close = AsyncMock()
 
-    with patch("gogetnovel.cli.DomainSessionPool", MockPool), \
+    with patch("gogetnovel.cli.DomainSessionPool", _MockPool), \
+         patch("gogetnovel.cli.PlaywrightPool", return_value=mock_pw), \
+         patch("gogetnovel.probe.collector.asyncio.sleep", side_effect=_noop_sleep):
+        rc_probe = main(["probe", "https://cli-probe.example/book/1", "--json"])
+
+    assert rc_probe == 0
+    probe_out = json.loads(capsys.readouterr().out)
+    assert probe_out["status"] == "ok"
+    assert probe_out["cache_hit"] is False
+    assert len(probe_out["chapters"]) == 2
+
+    # Gọi probe lần 2 -> cache_hit=True, network_requests=0
+    with patch("gogetnovel.cli.DomainSessionPool", _MockPool), \
          patch("gogetnovel.cli.PlaywrightPool", return_value=mock_pw):
-        rc_collect = main(["collect", "https://example.org/story/ch-1", "--samples", "4", "--json"])
+        rc_probe2 = main(["probe", "https://cli-probe.example/book/1", "--json"])
+    assert rc_probe2 == 0
+    probe_out2 = json.loads(capsys.readouterr().out)
+    assert probe_out2["cache_hit"] is True
+    assert probe_out2["network_requests"] == 0
 
-    assert rc_collect == 0
-    bundle = json.loads(capsys.readouterr().out)
-    assert bundle["status"] == "ready"
-    assert bundle["sample_count"] == 4
+    # Gặp 429 khi probe -> Fail-Fast exit code 1 + status == blocked
+    with patch("gogetnovel.cli.DomainSessionPool", _MockPool), \
+         patch("gogetnovel.cli.PlaywrightPool", return_value=mock_pw):
+        rc_blocked = main(["probe", "https://blocked429.example/book/1", "--json"])
+    assert rc_blocked == 1
+    blocked_out = json.loads(capsys.readouterr().out)
+    assert blocked_out["status"] == "blocked"
+    assert blocked_out["reason"] == "rate_limited"
 
-    draft_path = Path(bundle["draft_path"])
-    draft_path.write_text(
-        json.dumps({
-            "domain": "example.org",
-            "content_selector": "div.c",
-            "title_selector": "h1.t",
-            "next_selector": "a.next",
-            "nav_type": "selector",
-            "confidence": 0.95,
-        }),
-        encoding="utf-8",
-    )
+    # Đăng ký adapter rồi verify offline (KHÔNG được khởi tạo pool mạng!)
+    class _CliProbeAdapter(DeclarativeAdapter):
+        domains = ("cli-probe.example",)
+        language = "en"
+        toc_title_selector = "h1.book-title"
+        toc_chapter_selector = "ul.toc li a"
+        content_selector = "div.c"
+        title_selector = "h1.t"
+        next_selector = "a.next"
 
-    rc_test = main(["test", "example.org", "--preview", "2", "--json"])
-    assert rc_test == 0
-    report = json.loads(capsys.readouterr().out)
-    assert report["passed"] is True
-    assert len(report["previews"]) == 2
-    assert Path(report["previews"][0]["preview_file"]).exists()
+    register_adapter(_CliProbeAdapter)
 
-    rc_save = main(["save", "example.org", "--json"])
-    assert rc_save == 0
-    saved = json.loads(capsys.readouterr().out)
-    assert saved["saved"] is True
-    assert Path(cfg.profiles_file).exists()
+    with patch("gogetnovel.cli.DomainSessionPool", side_effect=AssertionError("Offline verify must not init pool")):
+        rc_verify = main(["verify", "cli-probe.example", "--json"])
+    assert rc_verify == 0
+    verify_out = json.loads(capsys.readouterr().out)
+    assert verify_out["mode"] == "offline"
+    assert verify_out["passed"] is True
+    assert verify_out["network_requests"] == 0
+    assert Path(verify_out["preview_files"][0]).exists()
+
+    # verify --live --chapters 2
+    with patch("gogetnovel.cli.DomainSessionPool", _MockPool), \
+         patch("gogetnovel.cli.PlaywrightPool", return_value=mock_pw), \
+         patch("gogetnovel.probe.verifier.asyncio.sleep", side_effect=_noop_sleep):
+        rc_live = main(["verify", "https://cli-probe.example/book/1", "--live", "--chapters", "2", "--json"])
+    assert rc_live == 0
+    live_out = json.loads(capsys.readouterr().out)
+    assert live_out["mode"] == "live"
+    assert live_out["passed"] is True
+    assert live_out["network_requests"] == 3
 
 
-def test_cli_run_single_url_and_missing_profile_report(
+def test_cli_run_from_to_and_missing_adapter_report(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Kiểm tra `run <url>` và báo lỗi rõ ràng khi gặp ProfileMissingError."""
+    """Kiểm tra `run <url> --from --to`, validation phạm vi và báo lỗi AdapterMissingError."""
     _setup_test_settings(tmp_path)
+
+    # Phạm vi --from > --to trả về 1 ngay lập tức
+    rc_bad_range = main(["run", "https://known.com/book/1", "--from", "5", "--to", "2"])
+    assert rc_bad_range == 1
+    assert "--from" in capsys.readouterr().out
 
     mock_pool = MagicMock()
     mock_pool.close_all = AsyncMock()
     mock_pw = MagicMock()
     mock_pw.close = AsyncMock()
 
-    # 1. Chạy với 1 URL đơn lẻ thành công (mock run_web_tasks)
     async def ok_tasks(urls: list[str], **kw: Any) -> list[StoryState]:
-        assert urls == ["https://known.com/ch-1"]
+        assert urls == ["https://known.com/book/1"]
         assert kw["run_config"].output_mode == "translate"
         assert kw["run_config"].max_chapters == 5
-        return [StoryState(story_key="k", start_url=urls[0], chapter_count=2, completed=True)]
+        assert kw["from_chapter"] == 2
+        assert kw["to_chapter"] == 4
+        return [StoryState(story_key="k", start_url=urls[0], chapter_count=3, completed=False)]
 
     with patch("gogetnovel.cli.DomainSessionPool", return_value=mock_pool), \
          patch("gogetnovel.cli.PlaywrightPool", return_value=mock_pw), \
          patch("gogetnovel.cli.run_web_tasks", side_effect=ok_tasks):
-        rc_ok = main(["run", "https://known.com/ch-1", "--output-mode", "translate", "--max-chapters", "5"])
+        rc_ok = main([
+            "run",
+            "https://known.com/book/1",
+            "--output-mode",
+            "translate",
+            "--from",
+            "2",
+            "--to",
+            "4",
+            "--max-chapters",
+            "5",
+        ])
     assert rc_ok == 0
 
-    # 2. Chạy links.md gặp ProfileMissingError -> trả về exit code 1 và in hướng dẫn `gogetnovel collect`
     links_file = tmp_path / "links.md"
-    links_file.write_text("https://newsite.io/book/ch-1\n", encoding="utf-8")
+    links_file.write_text("https://newsite.io/book/1\n", encoding="utf-8")
 
     async def missing_tasks(urls: list[str], **kw: Any) -> list[Exception]:
-        return [ProfileMissingError("newsite.io", urls[0])]
+        return [AdapterMissingError("newsite.io", urls[0])]
 
     with patch("gogetnovel.cli.DomainSessionPool", return_value=mock_pool), \
          patch("gogetnovel.cli.PlaywrightPool", return_value=mock_pw), \
@@ -232,11 +292,10 @@ def test_cli_run_single_url_and_missing_profile_report(
     assert rc_miss == 1
     out_text = capsys.readouterr().out
     assert "newsite.io" in out_text
-    assert "gogetnovel collect https://newsite.io/book/ch-1" in out_text
+    assert "gogetnovel probe https://newsite.io/book/1" in out_text
 
 
 def test_cli_run_missing_file_returns_1(tmp_path: Path) -> None:
     _setup_test_settings(tmp_path)
     assert main(["run", str(tmp_path / "non_existent.md")]) == 1
-    assert isinstance(ProfileStore(tmp_path / "data" / "site_profiles.json"), ProfileStore)
     assert isinstance(ProgressStore(tmp_path / "progress"), ProgressStore)

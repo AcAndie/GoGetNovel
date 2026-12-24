@@ -1,10 +1,9 @@
-"""storage.py — Lưu trữ nguyên tử và quản lý ProfileStore, ProgressStore cho Cào Text v2.
+"""storage.py — Lưu trữ nguyên tử và quản lý ProgressStore cho GoGetNovel v3.
 
 Quy tắc:
-  - Ghi file quan trọng (profile, progress, chapter) bằng atomic write: ghi .tmp -> os.replace.
+  - Ghi file quan trọng (progress, chapter) bằng atomic write: ghi .tmp -> os.replace.
   - Khi bị cancel (CancelledError) hoặc gặp lỗi: tự động xóa file .tmp để không để lại rác.
-  - ProfileStore: quản lý SiteProfile (load, save, delete, check fresh) với khóa async lock.
-  - ProgressStore: lưu trữ tiến độ mỗi truyện theo cấu trúc mới:
+  - ProgressStore: lưu trữ tiến độ mỗi truyện theo cấu trúc:
         progress/<story_key>/state.json (StoryState nhỏ gọn)
         progress/<story_key>/seen.jsonl (append-only các chương đã cào)
     kèm cơ chế tự động chuyển đổi file progress v1 cũ sang cấu trúc mới.
@@ -22,7 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from gogetnovel.models import SiteProfile, StoryState
+from gogetnovel.models import StoryState
 from gogetnovel.settings import get_settings
 
 logger = logging.getLogger(__name__)
@@ -128,124 +127,6 @@ async def async_atomic_write_json(path: Path | str, data: Any, *, indent: int = 
             except OSError:
                 pass
         raise
-
-
-# ── ProfileStore ──────────────────────────────────────────────────────────────
-
-class ProfileStore:
-    """Quản lý đọc/ghi danh sách SiteProfile từ file site_profiles.json."""
-
-    def __init__(self, profiles_file: Path | str | None = None) -> None:
-        self.profiles_file = (
-            Path(profiles_file) if profiles_file else Path(get_settings().profiles_file)
-        )
-        self._lock = asyncio.Lock()
-        self._cache: dict[str, SiteProfile] | None = None
-
-    async def load_all(self) -> dict[str, SiteProfile]:
-        """Nạp toàn bộ SiteProfile từ đĩa. Trả về dict rỗng nếu file chưa tồn tại."""
-        async with self._lock:
-            return await self._load_all_unlocked()
-
-    async def _load_all_unlocked(self) -> dict[str, SiteProfile]:
-        if not self.profiles_file.exists():
-            self._cache = {}
-            return {}
-
-        def _read() -> dict[str, SiteProfile]:
-            try:
-                raw_text = self.profiles_file.read_text(encoding="utf-8")
-                raw_dict = json.loads(raw_text)
-                if not isinstance(raw_dict, dict):
-                    return {}
-                result: dict[str, SiteProfile] = {}
-                for domain, val in raw_dict.items():
-                    try:
-                        result[domain] = SiteProfile.model_validate(val)
-                    except Exception as e:
-                        logger.warning("Không thể parse profile cho %s: %s", domain, e)
-                return result
-            except Exception as e:
-                logger.warning("Không thể đọc %s: %s", self.profiles_file, e)
-                return {}
-
-        loaded = await asyncio.to_thread(_read)
-        self._cache = loaded
-        return dict(self._cache)
-
-    async def get(self, domain: str) -> SiteProfile | None:
-        """Lấy profile của domain (thử cả domain gốc và biến thể www.)."""
-        async with self._lock:
-            if self._cache is None:
-                await self._load_all_unlocked()
-            assert self._cache is not None
-
-            # 1. Khớp chính xác
-            profile = self._cache.get(domain)
-            if profile:
-                return profile.model_copy()
-
-            # 2. Thử fallback www.
-            alt_domain = (
-                domain.removeprefix("www.")
-                if domain.startswith("www.")
-                else f"www.{domain}"
-            )
-            alt_profile = self._cache.get(alt_domain)
-            if alt_profile:
-                return alt_profile.model_copy()
-
-            return None
-
-    async def save(self, profile: SiteProfile) -> None:
-        """Lưu hoặc cập nhật một SiteProfile xuống đĩa."""
-        async with self._lock:
-            if self._cache is None:
-                await self._load_all_unlocked()
-            assert self._cache is not None
-
-            self._cache[profile.domain] = profile.model_copy()
-            dumped = {d: p.model_dump() for d, p in self._cache.items()}
-            await async_atomic_write_json(self.profiles_file, dumped)
-
-    async def save_all(self, profiles: dict[str, SiteProfile]) -> None:
-        """Ghi đè toàn bộ danh sách profile."""
-        async with self._lock:
-            self._cache = {d: p.model_copy() for d, p in profiles.items()}
-            dumped = {d: p.model_dump() for d, p in self._cache.items()}
-            await async_atomic_write_json(self.profiles_file, dumped)
-
-    async def delete(self, domain: str) -> bool:
-        """Xóa profile của một domain."""
-        async with self._lock:
-            if self._cache is None:
-                await self._load_all_unlocked()
-            assert self._cache is not None
-
-            if domain in self._cache:
-                del self._cache[domain]
-                dumped = {d: p.model_dump() for d, p in self._cache.items()}
-                await async_atomic_write_json(self.profiles_file, dumped)
-                return True
-            return False
-
-    async def has(self, domain: str) -> bool:
-        """Kiểm tra xem domain đã có profile chưa."""
-        return (await self.get(domain)) is not None
-
-    @staticmethod
-    def is_fresh(profile: SiteProfile, max_age_days: int = 30) -> bool:
-        """Kiểm tra profile có còn mới không (dựa vào last_learned)."""
-        if not profile.last_learned:
-            return False
-        try:
-            learned_dt = datetime.fromisoformat(profile.last_learned)
-            if learned_dt.tzinfo is None:
-                learned_dt = learned_dt.replace(tzinfo=UTC)
-            age_days = (datetime.now(UTC) - learned_dt).total_seconds() / 86400
-            return age_days < max_age_days
-        except Exception:
-            return False
 
 
 # ── ProgressStore (Khung kiến trúc mới v2) ────────────────────────────────────

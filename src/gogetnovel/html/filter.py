@@ -76,46 +76,16 @@ _CSS_HIDDEN_DECL_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Known noise selectors: bộ lọc an toàn mức global cho các thành phần rác phổ biến
+# Known noise selectors: bộ lọc an toàn mức global cho các thành phần rác phổ biến liên site
 KNOWN_NOISE_SELECTORS: list[str] = [
-    # FanFiction.net
-    "#profile_top",
-    "#pre_story_links",
-    # Royal Road
-    ".author-note-portlet",
-    ".portlet.blog-post",
     ".comment-container",
     ".comments-list",
-    ".reading-settings",
-    "#settings-popover",
-    # ScribbleHub / generic
     ".chapter-comments",
     "#chapter-comments",
     ".author-bio-box",
+    ".reading-settings",
+    "#settings-popover",
     "[class='reading-options']",
-    # Webnovel (Fix §7.4)
-    ".cha-hd",
-    ".cha-header",
-    ".cha-foot",
-    ".cha-page-ft",
-    ".cha-info",
-    ".cha-bts",
-    ".cha-loader",
-    ".cha-modal",
-    ".j_bottom_comment_area",
-    ".j_bottom_comments",
-    ".j_bottom",
-    ".j_chapter_end",
-    ".j_power_rank_wrap",
-    ".j_trigger_power_modal",
-    ".j_unlock_batch_modal",
-    ".j_unlock_batch_gear_wrap",
-    ".para-comment",
-    ".para-comment_num",
-    ".j_para_comment_count",
-    ".j_open_para_comment",
-    ".g_ad",
-    "anno > sup",
 ]
 
 

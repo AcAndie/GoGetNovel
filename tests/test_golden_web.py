@@ -14,20 +14,55 @@ from conftest import (
     assert_json_extract_match,
 )
 from gogetnovel.extract.page import process_page
-from gogetnovel.models import SiteProfile
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 FIXTURES_LOCAL_ROOT = PROJECT_ROOT / "tests" / "fixtures_local"
 GOLDEN_LOCAL_ROOT = PROJECT_ROOT / "tests" / "golden_local"
 
+_LEGACY_SITE_NOISE_SELECTORS: dict[str, list[str]] = {
+    "royalroad.com": [
+        ".author-note-portlet",
+        ".portlet.blog-post",
+    ],
+    "webnovel.com": [
+        ".cha-hd",
+        ".cha-header",
+        ".cha-foot",
+        ".cha-page-ft",
+        ".cha-info",
+        ".cha-bts",
+        ".cha-loader",
+        ".cha-modal",
+        ".j_bottom_comment_area",
+        ".j_bottom_comments",
+        ".j_bottom",
+        ".j_chapter_end",
+        ".j_power_rank_wrap",
+        ".j_trigger_power_modal",
+        ".j_unlock_batch_modal",
+        ".j_unlock_batch_gear_wrap",
+        ".para-comment",
+        ".para-comment_num",
+        ".j_para_comment_count",
+        ".j_open_para_comment",
+        ".g_ad",
+        "anno > sup",
+    ],
+}
 
-def profile_v2_to_v3(raw_profile: dict[str, Any]) -> SiteProfile:
-    """Chuyển đổi profile v2 từ meta.json sang SiteProfile v3."""
+
+def _legacy_fixture_profile(domain: str, raw_profile: dict[str, Any]) -> dict[str, Any]:
+    """Chuyển đổi profile trong meta.json sang dict cấu hình kèm noise selector riêng của từng site."""
     p = dict(raw_profile)
     p["profile_version"] = 3
     if "formatting_rules" not in p or not isinstance(p["formatting_rules"], dict):
         p["formatting_rules"] = {}
-    return SiteProfile.model_validate(p)
+
+    canonical = domain.lower().removeprefix("www.")
+    extra_noise = _LEGACY_SITE_NOISE_SELECTORS.get(canonical, [])
+    existing_noise = list(p.get("remove_selectors") or [])
+    p["remove_selectors"] = list(dict.fromkeys([*existing_noise, *extra_noise]))
+    return p
 
 
 def _get_web_stories() -> list[tuple[str, str]]:
@@ -62,7 +97,7 @@ def test_golden_web_process_page(domain: str, story: str, update_golden: bool) -
         meta: dict[str, Any] = json.load(f)
 
     raw_profile = meta.get("profile", {})
-    profile_v3 = profile_v2_to_v3(raw_profile) if raw_profile else None
+    profile_v3 = _legacy_fixture_profile(domain, raw_profile) if raw_profile else None
     chapters = meta.get("chapters", [])
     assert chapters, f"meta.json không có chapters: {fixture_story_dir}"
 

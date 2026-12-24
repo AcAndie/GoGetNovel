@@ -79,7 +79,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 | **Tên** | **GoGetNovel v3.0.0** — Công cụ cào & chuẩn hóa tiểu thuyết web theo mô hình **Skill + Chương trình** |
 | **Owner** | Một người, dùng cá nhân. **Luôn giao tiếp bằng tiếng Việt**, ngắn gọn, dễ hiểu |
 | **Nền tảng** | Windows 10/11 (chính), Python 3.11+, `asyncio` |
-| **Triết lý** | **Không dùng LLM API key bên trong code Python.** Việc học site mới, sửa profile, soi preview do AI từ IDE/CLI đảm nhiệm qua `.agents/skills/gogetnovel/SKILL.md`. Vòng lặp cào hàng nghìn chương chạy bằng Python CLI thuần. |
+| **Triết lý** | **Không dùng LLM API key bên trong code Python.** Việc thăm dò site mới, viết/sửa `SiteAdapter` (`src/gogetnovel/sites/<domain>.py`), kiểm chứng và soi preview do AI từ IDE/CLI đảm nhiệm qua `.agents/skills/gogetnovel/SKILL.md`. Vòng lặp cào hàng nghìn chương chạy bằng Python CLI thuần. |
 
 **3 chế độ output (`--output-mode`):**
 - `obsidian` (mặc định): `0042_Ten_Chuong.md` + YAML frontmatter, `0000_Index.md`, nav footer, tải ảnh về `images/`.
@@ -88,7 +88,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 
 **Dữ liệu người dùng (KHÔNG tự ý xóa/sửa khi không được phép):**
 - `Vault/Novels/`, `Vault/_Scraper/links.md`, `Vault/_Scraper/issues.md`
-- `data/site_profiles.json`, `data/ads_keywords.json`, `progress/`
+- `data/ads_keywords.json`, `progress/`
 - `config.toml` (gitignored)
 
 ---
@@ -97,21 +97,22 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 
 ```text
 .agents/skills/gogetnovel/
-  SKILL.md                     # Runbook cho AI CLI/IDE: collect -> test -> save -> run
-  references/profile-guide.md  # Schema SiteProfile v3 + quy tắc V1–V6 + bẫy thực tế
+  SKILL.md                     # Runbook cho AI CLI/IDE: sites -> probe -> SiteAdapter -> verify -> run
+  references/adapter-guide.md  # Hợp đồng SiteAdapter/DeclarativeAdapter + kiểm chứng C1–C5 + bẫy thực tế
 src/gogetnovel/
   __init__.py                  # __version__ = "3.0.0"
   __main__.py                  # python -m gogetnovel
-  cli.py                       # Subcommands: collect, test, save, run, profiles, status
+  cli.py                       # Subcommands: probe, verify, run, sites, status
   settings.py                  # Settings: CLI > os.environ > config.toml > defaults (0 API key)
   log.py                       # Console logging + IssueReporter (newest on top)
-  models.py                    # SiteProfile v3, PageClassification, StoryState, RunConfig, CleanedChapter, ImageRef
-  storage.py                   # atomic_write_text/json, ProfileStore, ProgressStore
-  net/                         # http.py (curl_cffi + CF detect), browser.py (PlaywrightPool)
-  html/                        # filter.py (CSS hidden watermark), formatter.py, cleaner.py, ads.py (rule-based)
+  models.py                    # BookInfo, ChapterRef, ChapterData, StoryState, RunConfig, CleanedChapter, ImageRef
+  storage.py                   # atomic_write_text/json, ProgressStore
+  net/                         # http.py (curl_cffi + CF detect), browser.py (PlaywrightPool + fetch_with_xhr)
+  html/                        # filter.py (CSS hidden watermark + generic noise), formatter.py, cleaner.py, ads.py
   extract/                     # content.py, title.py, nav.py, validate.py, page.py (hàm thuần)
-  learn/                       # collect.py, skeleton.py, candidates.py, verify.py (V1–V6), test_runner.py
-  web/                         # start.py (heuristic + Webnovel fast-path), session.py (guards), runner.py (ProfileMissingError)
+  sites/                       # base.py (SiteAdapter, DeclarativeAdapter), registry.py, <domain>.py
+  probe/                       # collector.py (Anti-Ban Safe-Probe), skeleton.py, verifier.py (C1–C5 offline/live)
+  web/                         # start.py (heuristic + Webnovel fast-path), session.py (TOC-first + guards), runner.py
   images/                      # stage.py, web.py, base.py
   writers/                     # obsidian.py, translation.py, raw.py, nav_injector.py, factory.py
 ```
@@ -136,7 +137,7 @@ src/gogetnovel/
 ### 3.3 Kiểm tra sau mỗi thay đổi
 ```powershell
 python -m pytest -q
-python -m ruff check src tests
+python -m ruff check src tests tools
 ```
 
 ---
@@ -144,7 +145,8 @@ python -m ruff check src tests
 ## 4. Các bất biến kỹ thuật cần bảo vệ
 
 1. **Guards vòng lặp cào (`web/session.py`):** `MAX_EMPTY_STREAK=5`, `MAX_CONSECUTIVE_ERRORS=5`, `MAX_CONSECUTIVE_TIMEOUTS=3`, chặn `slug_increment` khi URL có chapter ID riêng (RoyalRoad) hoặc khi trùng fingerprint, `Story-ID guard`, `Index page guard`, HTTP 429 không coi là hết truyện, chỉ ghi fingerprint/tăng `chapter_count` **sau khi** ghi file thành công.
-2. **HTML & CSS (`html/filter.py`):** Luôn quét `<style>` tìm selector ẩn (`display:none`, `visibility:hidden`, `opacity:0`, `font-size:0`, `speak:never`) để xóa phần tử watermark trước khi bỏ thẻ `<style>`; bảo vệ tổ tiên selector (NAV-PROTECT); không xóa `<p>` theo class ngẫu nhiên.
-3. **AdsFilter (`html/ads.py`):** Ngưỡng tự động `max(10, ceil(0.03 * total_chapters))`; không tự xóa dòng thoại/chuyển cảnh ngắn (`is_likely_dialogue_or_scene_break`) trừ khi có dấu hiệu URL/watermark.
-4. **Hàm thuần (`extract/page.py`):** `process_page()` không được gọi mạng, không ghi file, không side effect.
-5. **Ctrl+C trên Windows:** Lưu tiến độ trong `asyncio.shield`, đóng pool có timeout, lọc lỗi pipe/transport khi thoát, tự heal `0000_Index.md` khi khởi động lại.
+2. **An toàn thăm dò Anti-Ban (`probe/`):** Cache-First (`0` request nếu trùng cache), Curl-Before-Playwright tuần tự, `concurrency = 1`, luôn chờ `get_probe_delay()` (>= 3–6s), Fail-Fast khi gặp 403/429/CF Turnstile/CAPTCHA, và `verify` mặc định 100% offline trên cache.
+3. **HTML & CSS (`html/filter.py`):** Luôn quét `<style>` tìm selector ẩn (`display:none`, `visibility:hidden`, `opacity:0`, `font-size:0`, `speak:never`) để xóa phần tử watermark trước khi bỏ thẻ `<style>`; bảo vệ tổ tiên selector (NAV-PROTECT); không xóa `<p>` theo class ngẫu nhiên; chỉ giữ selector rác phổ quát (noise riêng của site đặt trong `sites/<domain>.py`).
+4. **AdsFilter (`html/ads.py`):** Ngưỡng tự động `max(10, ceil(0.03 * total_chapters))`; không tự xóa dòng thoại/chuyển cảnh ngắn (`is_likely_dialogue_or_scene_break`) trừ khi có dấu hiệu URL/watermark.
+5. **Hàm thuần (`extract/page.py` & `sites/base.py`):** `process_page()`, `parse_toc()`, `parse_chapter()` không được gọi mạng, không ghi file, không side effect.
+6. **Ctrl+C trên Windows:** Lưu tiến độ trong `asyncio.shield`, đóng pool có timeout, lọc lỗi pipe/transport khi thoát, tự heal `0000_Index.md` khi khởi động lại.

@@ -3,7 +3,7 @@
 Thứ tự ưu tiên nguồn cấu hình:
     CLI flag > Biến môi trường (os.environ) > config.toml > Mặc định trong code.
 
-Các mục cấu hình cũ như [ai] hoặc [epub] trong config.toml người dùng sẽ được bỏ qua nhẹ nhàng.
+Các mục cấu hình cũ như [ai], [epub] hoặc [learning] trong config.toml người dùng sẽ được bỏ qua nhẹ nhàng.
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ class PathsSettings:
     """Cấu hình đường dẫn tập tin và thư mục dữ liệu ([paths])."""
 
     data_dir: str = "data"
-    learn_cache_dir: str = "data/learn_cache"
+    probe_dir: str = "data/probe"
     output_dir: str = "output"
     progress_dir: str = "progress"
     issues_file: str = "issues.md"
@@ -59,15 +59,6 @@ class ScraperSettings:
     per_host_concurrency: int = 3
     init_stagger: float = 2.0
     empty_backoff_schedule: list[int] = field(default_factory=lambda: [60, 120, 300])
-
-
-@dataclass
-class LearningSettings:
-    """Cấu hình thu thập mẫu cho luồng học qua Skill ([learning])."""
-
-    samples: int = 5
-    min_content: int = 300
-    profile_max_age_days: int = 30
 
 
 @dataclass
@@ -92,7 +83,6 @@ class Settings:
     output: OutputSettings = field(default_factory=OutputSettings)
     paths: PathsSettings = field(default_factory=PathsSettings)
     scraper: ScraperSettings = field(default_factory=ScraperSettings)
-    learning: LearningSettings = field(default_factory=LearningSettings)
     http: HttpSettings = field(default_factory=HttpSettings)
     js_detection: JsDetectionSettings = field(default_factory=JsDetectionSettings)
 
@@ -111,10 +101,6 @@ class Settings:
         return self.output.download_images
 
     @property
-    def profiles_file(self) -> str:
-        return str(Path(self.paths.data_dir) / "site_profiles.json")
-
-    @property
     def ads_db_file(self) -> str:
         return str(Path(self.paths.data_dir) / "ads_keywords.json")
 
@@ -123,8 +109,8 @@ class Settings:
         return str(Path(self.paths.data_dir) / "url_classifications.json")
 
     @property
-    def learn_cache_dir(self) -> str:
-        return self.paths.learn_cache_dir
+    def probe_dir(self) -> str:
+        return self.paths.probe_dir
 
     # ── Factory Loader ────────────────────────────────────────────────────────
 
@@ -162,7 +148,7 @@ class Settings:
 
         # 4. Ghi đè bằng CLI arguments
         if cli_args is not None:
-            _apply_cli(cfg, cli_args)
+            apply_cli_overrides(cfg, cli_args)
 
         return cfg
 
@@ -185,10 +171,10 @@ def _apply_toml(cfg: Settings, data: dict[str, Any]) -> None:
     if isinstance(paths_sec, dict):
         if "data_dir" in paths_sec:
             cfg.paths.data_dir = str(paths_sec["data_dir"])
-            if "learn_cache_dir" not in paths_sec:
-                cfg.paths.learn_cache_dir = str(Path(cfg.paths.data_dir) / "learn_cache")
-        if "learn_cache_dir" in paths_sec:
-            cfg.paths.learn_cache_dir = str(paths_sec["learn_cache_dir"])
+            if "probe_dir" not in paths_sec:
+                cfg.paths.probe_dir = str(Path(cfg.paths.data_dir) / "probe")
+        if "probe_dir" in paths_sec:
+            cfg.paths.probe_dir = str(paths_sec["probe_dir"])
         if "output_dir" in paths_sec:
             cfg.paths.output_dir = str(paths_sec["output_dir"])
             cfg.output.dir = str(paths_sec["output_dir"])
@@ -218,19 +204,6 @@ def _apply_toml(cfg: Settings, data: dict[str, Any]) -> None:
             cfg.scraper.init_stagger = float(scr_sec["init_stagger"])
         if "empty_backoff_schedule" in scr_sec:
             cfg.scraper.empty_backoff_schedule = [int(x) for x in scr_sec["empty_backoff_schedule"]]
-
-    # [learning]
-    learn_sec = data.get("learning", {})
-    if isinstance(learn_sec, dict):
-        if "samples" in learn_sec:
-            cfg.learning.samples = int(learn_sec["samples"])
-        elif "chapters" in learn_sec:
-            # Tương thích ngược với config.toml cũ
-            cfg.learning.samples = int(learn_sec["chapters"])
-        if "min_content" in learn_sec:
-            cfg.learning.min_content = int(learn_sec["min_content"])
-        if "profile_max_age_days" in learn_sec:
-            cfg.learning.profile_max_age_days = int(learn_sec["profile_max_age_days"])
 
     # [http]
     http_sec = data.get("http", {})
@@ -274,11 +247,11 @@ def _apply_env(cfg: Settings, env: dict[str, str | None]) -> None:
         cfg.paths.links_file = str(env["LINKS_FILE"]).strip()
     if env.get("ISSUES_FILE"):
         cfg.paths.issues_file = str(env["ISSUES_FILE"]).strip()
-    if env.get("LEARN_CACHE_DIR"):
-        cfg.paths.learn_cache_dir = str(env["LEARN_CACHE_DIR"]).strip()
+    if env.get("PROBE_DIR"):
+        cfg.paths.probe_dir = str(env["PROBE_DIR"]).strip()
 
 
-def _apply_cli(cfg: Settings, args: dict[str, Any] | Any) -> None:
+def apply_cli_overrides(cfg: Settings, args: dict[str, Any] | Any) -> None:
     """Ghi đè cấu hình từ tham số dòng lệnh (CLI)."""
     arg_dict = args if isinstance(args, dict) else vars(args)
 
@@ -294,6 +267,9 @@ def _apply_cli(cfg: Settings, args: dict[str, Any] | Any) -> None:
         cfg.scraper.per_host_concurrency = int(arg_dict["per_host_concurrency"])
     if arg_dict.get("max_chapters") is not None:
         cfg.scraper.max_chapters = int(arg_dict["max_chapters"])
+
+
+_apply_cli = apply_cli_overrides
 
 
 # Global singleton access

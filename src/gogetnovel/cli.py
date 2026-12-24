@@ -1,12 +1,11 @@
-"""cli.py — Giao diện dòng lệnh đa lệnh con của GoGetNovel v3 (Skill + CLI tự động).
+"""cli.py — Giao diện dòng lệnh đa lệnh con của GoGetNovel v3 (SiteAdapter + AI Skill).
 
 Các lệnh hỗ trợ:
-  - collect <url>  : Thu thập mẫu HTML, đo JS-heavy và xuất bundle.json cho AI Skill.
-  - test <domain>  : Chạy kiểm chứng V1–V6, xuất preview Markdown và (tùy chọn) live test.
-  - save <domain>  : Kiểm chứng và lưu SiteProfile v3 vào data/site_profiles.json.
-  - run [input]    : Cào tự động 100% không AI từ links.md hoặc 1 URL đơn lẻ (mặc định khi bỏ trống lệnh).
-  - profiles       : Liệt kê hoặc xóa các profile đã lưu.
-  - status         : Báo cáo nhanh số profile, tiến độ truyện trong progress/ và issues.md gần nhất.
+  - probe <url>      : Thăm dò cấu trúc web an toàn (Cache-First, Curl-Before-PW, Fail-Fast).
+  - verify <target>  : Kiểm chứng SiteAdapter (mặc định 100% offline trên cache, tùy chọn --live/--freeze).
+  - run [input]      : Cào tự động không AI từ links.md hoặc 1 URL đơn lẻ (mặc định khi bỏ trống lệnh).
+  - sites            : Liệt kê các SiteAdapter đã đăng ký trong src/gogetnovel/sites/.
+  - status           : Báo cáo nhanh số SiteAdapter, tiến độ truyện trong progress/ và issues.md gần nhất.
 """
 from __future__ import annotations
 
@@ -22,22 +21,15 @@ from pathlib import Path
 from typing import Any
 
 from gogetnovel import __version__
-from gogetnovel.learn.collect import collect_site_bundle, get_domain_cache_dir, normalize_domain
-from gogetnovel.learn.test_runner import (
-    load_draft_profile,
-    run_live_test,
-    save_verified_profile,
-    test_draft_profile,
-)
 from gogetnovel.log import setup_logging, write_session_header
 from gogetnovel.models import RunConfig
 from gogetnovel.net.browser import PlaywrightPool
 from gogetnovel.net.http import DomainSessionPool
-from gogetnovel.settings import Settings, get_settings
-from gogetnovel.storage import ProfileStore, ProgressStore
+from gogetnovel.probe import probe_site, verify_adapter
+from gogetnovel.settings import Settings, apply_cli_overrides, get_settings
+from gogetnovel.sites.registry import AdapterMissingError, list_adapters
+from gogetnovel.storage import ProgressStore
 from gogetnovel.web.runner import (
-    ProfileMissingError,
-    apply_relearn,
     close_pools,
     is_valid_url,
     parse_links,
@@ -48,7 +40,7 @@ from gogetnovel.writers.nav_injector import heal_missing_indexes
 
 logger = logging.getLogger("gogetnovel.cli")
 
-_SUBCOMMANDS = frozenset({"collect", "test", "save", "run", "profiles", "status"})
+_SUBCOMMANDS = frozenset({"probe", "verify", "run", "sites", "status"})
 
 
 def normalize_argv(argv: Sequence[str] | None = None) -> list[str]:
@@ -65,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Khởi tạo ArgumentParser với đầy đủ các subcommand của GoGetNovel v3."""
     parser = argparse.ArgumentParser(
         prog="gogetnovel",
-        description="GoGetNovel v3 — Học site qua AI Skill và cào tiểu thuyết web tự động.",
+        description="GoGetNovel v3 — Học site qua AI Skill + SiteAdapter và cào tiểu thuyết web tự động.",
     )
     parser.add_argument(
         "--version",
@@ -75,96 +67,80 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(dest="command", metavar="<command>")
 
-    # ── collect ───────────────────────────────────────────────────────────────
-    p_collect = subparsers.add_parser(
-        "collect",
-        help="Thu thập chương mẫu, đo JS-heavy và tạo bundle.json cho AI Skill phân tích.",
+    # ── probe ─────────────────────────────────────────────────────────────────
+    p_probe = subparsers.add_parser(
+        "probe",
+        help="Thăm dò trang web an toàn (Cache-First, Curl-Before-PW, Fail-Fast) xuất input cho AI Skill.",
     )
-    p_collect.add_argument("url", help="URL trang truyện hoặc URL chương 1 cần thu thập.")
-    p_collect.add_argument(
-        "--samples",
-        type=int,
-        default=None,
-        metavar="N",
-        help="Số chương mẫu tối đa cần thu thập (mặc định: 5).",
+    p_probe.add_argument("url", help="URL trang mục lục hoặc URL chương cần thăm dò.")
+    p_probe.add_argument(
+        "--kind",
+        choices=["auto", "toc", "chapter"],
+        default="auto",
+        help="Loại trang đầu vào: auto (mặc định), toc, hoặc chapter.",
     )
-    p_collect.add_argument(
-        "--chapter1-url",
-        default=None,
-        help="URL chương 1 tường minh (dùng khi trang ban đầu là mục lục chưa rõ chương 1).",
-    )
-    p_collect.add_argument(
-        "--next-selector",
-        default=None,
-        help="CSS selector nút Next tạm thời để đi qua các chương mẫu nếu heuristic chưa tìm thấy.",
-    )
-    p_collect.add_argument(
-        "--use-playwright",
-        action="store_true",
-        help="Ép dùng Playwright ngay từ bước thu thập mẫu.",
-    )
-    p_collect.add_argument(
-        "--json",
-        action="store_true",
-        help="Xuất kết quả dạng JSON sạch ra stdout.",
-    )
-
-    # ── test ──────────────────────────────────────────────────────────────────
-    p_test = subparsers.add_parser(
-        "test",
-        help="Kiểm chứng draft_profile.json (V1–V6), render preview Markdown và tùy chọn cào thử live.",
-    )
-    p_test.add_argument("domain", help="Domain cần kiểm chứng (ví dụ: royalroad.com).")
-    p_test.add_argument(
-        "--draft",
-        default=None,
-        help="Đường dẫn tới file draft_profile.json (mặc định: data/learn_cache/<domain>/draft_profile.json).",
-    )
-    p_test.add_argument(
-        "--preview",
+    p_probe.add_argument(
+        "--chapters",
         type=int,
         default=2,
         metavar="N",
-        help="Số chương mẫu render ra file Markdown preview (mặc định: 2).",
+        help="Số chương mẫu tối đa tải kèm khi thăm dò (mặc định: 2; 0 nếu chỉ tải URL đầu vào).",
     )
-    p_test.add_argument(
-        "--live",
-        type=int,
-        default=0,
-        metavar="N",
-        help="Cào thử trực tiếp N chương vào thư mục tạm cô lập sau khi V1–V6 đạt (mặc định: 0).",
-    )
-    p_test.add_argument(
-        "--json",
+    p_probe.add_argument(
+        "--refresh",
         action="store_true",
-        help="Xuất báo cáo dạng JSON sạch ra stdout.",
+        help="Tải lại từ mạng, bỏ qua cache cục bộ tại data/probe/<domain>/.",
     )
-
-    # ── save ──────────────────────────────────────────────────────────────────
-    p_save = subparsers.add_parser(
-        "save",
-        help="Kiểm chứng và lưu draft_profile.json vào data/site_profiles.json.",
-    )
-    p_save.add_argument("domain", help="Domain cần lưu profile.")
-    p_save.add_argument(
-        "--draft",
-        default=None,
-        help="Đường dẫn tới file draft_profile.json (mặc định: data/learn_cache/<domain>/draft_profile.json).",
-    )
-    p_save.add_argument(
-        "--force",
+    p_probe.add_argument(
+        "--playwright",
         action="store_true",
-        help="Lưu bất chấp lỗi kiểm chứng V1–V6 trên bộ mẫu.",
+        help="Ép sử dụng Playwright thay vì thử curl_cffi trước.",
     )
-    p_save.add_argument(
-        "--clean-cache",
+    p_probe.add_argument(
+        "--capture-xhr",
         action="store_true",
-        help="Xóa thư mục cache data/learn_cache/<domain> sau khi lưu thành công.",
+        help="Bắt các API XHR/Fetch JSON thông qua Playwright (lưu network_xhr.json <= 2KB).",
     )
-    p_save.add_argument(
+    p_probe.add_argument(
         "--json",
         action="store_true",
         help="Xuất kết quả dạng JSON sạch ra stdout.",
+    )
+
+    # ── verify ────────────────────────────────────────────────────────────────
+    p_verify = subparsers.add_parser(
+        "verify",
+        help="Kiểm chứng SiteAdapter (mặc định 100%% offline trên cache, tùy chọn --live và --freeze).",
+    )
+    p_verify.add_argument("target", help="Domain (vd: royalroad.com) hoặc URL cần kiểm chứng.")
+    p_verify.add_argument(
+        "--chapters",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Số chương kiểm chứng (mặc định: 3 khi offline, 2 khi --live).",
+    )
+    p_verify.add_argument(
+        "--live",
+        action="store_true",
+        help="Chạy kiểm chứng trực tiếp qua mạng (tối đa 3 chương, tuần tự có delay + Fail-Fast).",
+    )
+    p_verify.add_argument(
+        "--freeze",
+        action="store_true",
+        help="Lưu HTML kiểm chứng thành fixture test offline tại tests/fixtures_local/sites/<domain>/.",
+    )
+    p_verify.add_argument(
+        "--min-chars",
+        type=int,
+        default=300,
+        metavar="N",
+        help="Độ dài tối thiểu của mỗi chương hợp lệ (mặc định: 300 ký tự).",
+    )
+    p_verify.add_argument(
+        "--json",
+        action="store_true",
+        help="Xuất báo cáo kiểm chứng dạng JSON sạch ra stdout.",
     )
 
     # ── run ───────────────────────────────────────────────────────────────────
@@ -190,6 +166,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="Thư mục lưu kết quả (ghi đè config.toml).",
     )
     p_run.add_argument(
+        "--from",
+        dest="from_chapter",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Bắt đầu cào từ số thứ tự chương N (chế độ TOC-first).",
+    )
+    p_run.add_argument(
+        "--to",
+        dest="to_chapter",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Dừng ở số thứ tự chương N (chế độ TOC-first / giới hạn phiên).",
+    )
+    p_run.add_argument(
+        "--max-chapters",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Giới hạn số chương tối đa cho mỗi truyện trong phiên chạy này.",
+    )
+    p_run.add_argument(
         "--max-pw-instances",
         type=int,
         default=None,
@@ -203,35 +202,22 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="Số request đồng thời tối đa trên mỗi domain (mặc định: 3).",
     )
-    p_run.add_argument(
-        "--max-chapters",
-        type=int,
-        default=None,
-        metavar="N",
-        help="Giới hạn số chương tối đa cho mỗi truyện trong phiên chạy này.",
-    )
 
-    # ── profiles ──────────────────────────────────────────────────────────────
-    p_profiles = subparsers.add_parser(
-        "profiles",
-        help="Liệt kê hoặc xóa các SiteProfile trong data/site_profiles.json.",
+    # ── sites ─────────────────────────────────────────────────────────────────
+    p_sites = subparsers.add_parser(
+        "sites",
+        help="Liệt kê các SiteAdapter đã đăng ký trong src/gogetnovel/sites/.",
     )
-    p_profiles.add_argument(
-        "--delete",
-        default=None,
-        metavar="DOMAIN",
-        help="Xóa profile của domain chỉ định.",
-    )
-    p_profiles.add_argument(
+    p_sites.add_argument(
         "--json",
         action="store_true",
-        help="Xuất danh sách profile dạng JSON sạch ra stdout.",
+        help="Xuất danh sách SiteAdapter dạng JSON sạch ra stdout.",
     )
 
     # ── status ────────────────────────────────────────────────────────────────
     p_status = subparsers.add_parser(
         "status",
-        help="Xem nhanh trạng thái profiles, tiến độ progress/ và issues.md gần nhất.",
+        help="Xem nhanh trạng thái SiteAdapter, tiến độ progress/ và issues.md gần nhất.",
     )
     p_status.add_argument(
         "--json",
@@ -240,21 +226,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     return parser
-
-
-def apply_cli_overrides(args: argparse.Namespace, settings: Settings) -> None:
-    """Cập nhật các thiết lập ghi đè từ CLI vào Settings."""
-    if getattr(args, "output_mode", None) is not None:
-        settings.output.mode = args.output_mode
-    if getattr(args, "output_dir", None) is not None:
-        settings.paths.output_dir = args.output_dir
-        settings.output.dir = args.output_dir
-    if getattr(args, "max_pw_instances", None) is not None:
-        settings.scraper.playwright_concurrency = args.max_pw_instances
-    if getattr(args, "per_host_concurrency", None) is not None:
-        settings.scraper.per_host_concurrency = args.per_host_concurrency
-    if getattr(args, "max_chapters", None) is not None:
-        settings.scraper.max_chapters = args.max_chapters
 
 
 def format_elapsed(seconds: float) -> str:
@@ -272,211 +243,134 @@ def _print_json(data: Any) -> None:
 
 # ── Subcommand Handlers ───────────────────────────────────────────────────────
 
-async def _handle_collect(args: argparse.Namespace, settings: Settings) -> int:
-    samples_count = args.samples if args.samples is not None else settings.learning.samples
+async def _handle_probe(args: argparse.Namespace, settings: Settings) -> int:
     pool = DomainSessionPool(
-        per_host_concurrency=settings.scraper.per_host_concurrency,
+        per_host_concurrency=1,
         default_timeout=settings.http.request_timeout,
     )
-    pw_pool = PlaywrightPool(
-        max_concurrency=settings.scraper.playwright_concurrency,
-    )
+    pw_pool = PlaywrightPool(max_concurrency=1)
     try:
-        bundle = await collect_site_bundle(
+        summary = await probe_site(
             args.url,
             pool=pool,
             pw_pool=pw_pool,
-            samples=max(1, samples_count),
-            chapter1_url=args.chapter1_url,
-            next_selector=args.next_selector,
-            force_playwright=args.use_playwright,
-            cache_root=settings.learn_cache_dir,
+            kind=args.kind,
+            max_sample_chapters=max(0, args.chapters),
+            refresh=bool(args.refresh),
+            force_playwright=bool(args.playwright),
+            capture_xhr=bool(args.capture_xhr),
+            probe_root=settings.probe_dir,
         )
     finally:
         await close_pools(pool=pool, pw_pool=pw_pool, timeout=5.0)
 
     if args.json:
-        _print_json(bundle)
+        _print_json(summary)
     else:
-        status = bundle.get("status")
-        domain = bundle.get("domain")
-        cache_dir = bundle.get("cache_dir")
-        if status == "needs_chapter1":
+        status = summary.get("status")
+        domain = summary.get("domain")
+        if status == "blocked":
             print(
-                f"ℹ️  [{domain}] URL đầu vào là trang mục lục chưa rõ chương 1. "
-                f"Đã lưu {len(bundle.get('index_links') or [])} link ứng viên vào {cache_dir}\\bundle.json",
+                f"🚫 [{domain}] Bị chặn khi thăm dò tại {summary.get('blocked_at')} "
+                f"(status={summary.get('status_code')}, reason={summary.get('reason')}).\n"
+                f"   Gợi ý: {summary.get('suggestion')}",
+                flush=True,
+            )
+        elif status == "ok":
+            cache_tag = "cache-hit (0 request)" if summary.get("cache_hit") else f"{summary.get('network_requests', 0)} request"
+            print(
+                f"✔ [{domain}] Thăm dò hoàn tất ({cache_tag}, mode={summary.get('fetch_mode')}, "
+                f"playwright={summary.get('requires_playwright')}).\n"
+                f"   Thư mục: {summary.get('probe_dir')}\n"
+                f"   Chương mẫu: {len(summary.get('chapters') or [])} | XHR JSON: {len(summary.get('xhr_endpoints') or [])}",
                 flush=True,
             )
         else:
-            print(
-                f"✔ [{domain}] Thu thập xong {bundle.get('sample_count', 0)} mẫu "
-                f"(status={status}, playwright={bundle.get('requires_playwright')}).\n"
-                f"   Bundle: {cache_dir}\\bundle.json\n"
-                f"   Draft gợi ý viết tại: {bundle.get('draft_path')}",
-                flush=True,
-            )
+            print(f"❌ [{domain}] Thăm dò thất bại (status={status}).", flush=True)
 
-    return 1 if bundle.get("status") == "failed" else 0
+    return 0 if summary.get("status") == "ok" else 1
 
 
-async def _handle_test(args: argparse.Namespace, settings: Settings) -> int:
-    norm_domain = normalize_domain(args.domain)
-    cache_dir = get_domain_cache_dir(norm_domain, cache_root=settings.learn_cache_dir)
-    draft_path = Path(args.draft) if args.draft else (cache_dir / "draft_profile.json")
+async def _handle_verify(args: argparse.Namespace, settings: Settings) -> int:
+    chapters = args.chapters if args.chapters is not None else (2 if args.live else 3)
 
-    try:
-        report = test_draft_profile(
-            norm_domain,
-            draft_path,
-            cache_root=settings.learn_cache_dir,
-            preview_count=max(0, args.preview),
+    if args.live:
+        pool = DomainSessionPool(
+            per_host_concurrency=1,
+            default_timeout=settings.http.request_timeout,
         )
-    except (FileNotFoundError, ValueError) as e:
-        if args.json:
-            _print_json({"domain": norm_domain, "passed": False, "error": str(e)})
-        else:
-            print(f"[ERR] {e}", flush=True)
-        return 1
-
-    if args.live > 0 and report.get("passed"):
-        start_url = report.get("start_url")
-        if start_url:
-            profile = load_draft_profile(norm_domain, draft_path)
-            pool = DomainSessionPool(
-                per_host_concurrency=settings.scraper.per_host_concurrency,
-                default_timeout=settings.http.request_timeout,
+        pw_pool = PlaywrightPool(max_concurrency=1)
+        try:
+            report = await verify_adapter(
+                args.target,
+                chapters=chapters,
+                live=True,
+                freeze=bool(args.freeze),
+                min_chars=args.min_chars,
+                pool=pool,
+                pw_pool=pw_pool,
+                probe_root=settings.probe_dir,
             )
-            pw_pool = PlaywrightPool(
-                max_concurrency=settings.scraper.playwright_concurrency,
-            )
-            try:
-                live_res = await run_live_test(
-                    start_url,
-                    profile,
-                    chapters=args.live,
-                    pool=pool,
-                    pw_pool=pw_pool,
-                    cache_dir=cache_dir,
-                )
-                report["live_test"] = live_res
-            finally:
-                await close_pools(pool=pool, pw_pool=pw_pool, timeout=5.0)
+        finally:
+            await close_pools(pool=pool, pw_pool=pw_pool, timeout=5.0)
+    else:
+        report = await verify_adapter(
+            args.target,
+            chapters=chapters,
+            live=False,
+            freeze=bool(args.freeze),
+            min_chars=args.min_chars,
+            probe_root=settings.probe_dir,
+        )
 
     if args.json:
         _print_json(report)
     else:
-        print(f"🔎 Kết quả kiểm chứng [{norm_domain}]: {'ĐẠT' if report['passed'] else 'TRƯỢT'}", flush=True)
-        for rid in ("V1", "V2", "V3", "V4", "V5", "V6"):
-            r = report.get("rules", {}).get(rid)
-            if r:
-                icon = "✔" if r["passed"] else "✘"
-                print(f"  [{icon}] {rid}: {r['message']}", flush=True)
-        for prev in report.get("previews", []):
-            print(
-                f"  📄 Preview #{prev['index']}: {prev['title']} ({prev['char_count']} chars) -> {prev['preview_file']}",
-                flush=True,
-            )
-        if "live_test" in report:
-            lt = report["live_test"]
-            print(
-                f"  🌐 Live test: ghi {lt['chapters_written']} chương vào {lt['output_dir']}",
-                flush=True,
-            )
+        domain = report.get("domain")
+        status = report.get("status")
+        mode = report.get("mode", "offline")
+        if status == "missing_cache":
+            print(f"⚠️  [{domain}] {report.get('message')}", flush=True)
+        elif status == "blocked":
+            print(f"🚫 [{domain}] Bị chặn khi verify --live: {report.get('message')}", flush=True)
+        else:
+            verdict = "ĐẠT" if report.get("passed") else "TRƯỢT"
+            print(f"🔎 Kết quả kiểm chứng [{domain}] ({mode}): {verdict}", flush=True)
+            for cid in ("C1", "C2", "C3", "C4", "C5"):
+                chk = (report.get("checks") or {}).get(cid)
+                if chk:
+                    icon = "✔" if chk["passed"] else "✘"
+                    print(f"  [{icon}] {cid}: {chk['message']}", flush=True)
+            for prev_file in report.get("preview_files") or []:
+                print(f"  📄 Preview: {prev_file}", flush=True)
+            if report.get("frozen_dir"):
+                print(f"  🧊 Frozen fixtures: {report['frozen_dir']}", flush=True)
 
     return 0 if report.get("passed") else 1
 
 
-async def _handle_save(args: argparse.Namespace, settings: Settings) -> int:
-    norm_domain = normalize_domain(args.domain)
-    cache_dir = get_domain_cache_dir(norm_domain, cache_root=settings.learn_cache_dir)
-    draft_path = Path(args.draft) if args.draft else (cache_dir / "draft_profile.json")
-    profile_store = ProfileStore(settings.profiles_file)
-
-    try:
-        result = await save_verified_profile(
-            norm_domain,
-            draft_path,
-            profile_store=profile_store,
-            cache_root=settings.learn_cache_dir,
-            force=args.force,
-            clean_cache=args.clean_cache,
-        )
-    except (FileNotFoundError, ValueError) as e:
-        if args.json:
-            _print_json({"saved": False, "domain": norm_domain, "error": str(e)})
-        else:
-            print(f"[ERR] {e}", flush=True)
-        return 1
-
+async def _handle_sites(args: argparse.Namespace, settings: Settings) -> int:
+    items = list_adapters()
     if args.json:
-        _print_json(result)
-    elif result.get("saved"):
-        print(
-            f"✔ Đã lưu profile v3 cho '{norm_domain}' vào {result['profiles_file']}",
-            flush=True,
-        )
-    else:
-        print(f"❌ Không thể lưu profile '{norm_domain}' vì kiểm chứng V1–V6 chưa đạt:", flush=True)
-        for err in result.get("errors", []):
-            print(f"   - {err}", flush=True)
-
-    return 0 if result.get("saved") else 1
-
-
-async def _handle_profiles(args: argparse.Namespace, settings: Settings) -> int:
-    profile_store = ProfileStore(settings.profiles_file)
-
-    if args.delete:
-        norm = normalize_domain(args.delete)
-        deleted = False
-        for candidate in (args.delete.strip(), norm, f"www.{norm}"):
-            if await profile_store.delete(candidate):
-                deleted = True
-        payload = {"deleted": deleted, "domain": norm}
-        if args.json:
-            _print_json(payload)
-        elif deleted:
-            print(f"🗑 Đã xóa profile của '{norm}'.", flush=True)
-        else:
-            print(f"Không tìm thấy profile nào cho '{norm}'.", flush=True)
-        return 0 if deleted else 1
-
-    profiles = await profile_store.load_all()
-    items = [
-        {
-            "domain": dom,
-            "profile_version": p.profile_version,
-            "confidence": p.confidence,
-            "content_selector": p.content_selector,
-            "title_selector": p.title_selector,
-            "next_selector": p.next_selector,
-            "nav_type": p.nav_type,
-            "requires_playwright": p.requires_playwright,
-            "last_learned": p.last_learned,
-        }
-        for dom, p in sorted(profiles.items())
-    ]
-
-    if args.json:
-        _print_json({"profiles_file": str(profile_store.profiles_file), "count": len(items), "profiles": items})
+        _print_json({"count": len(items), "sites": items})
     else:
         if not items:
-            print("Chưa có profile nào trong data/site_profiles.json.", flush=True)
+            print("Chưa có SiteAdapter nào trong src/gogetnovel/sites/.", flush=True)
         else:
-            print(f"Danh sách {len(items)} profile ({profile_store.profiles_file}):", flush=True)
+            print(f"Danh sách {len(items)} SiteAdapter đã đăng ký:", flush=True)
             for it in items:
+                doms = ", ".join(it["domains"])
                 print(
-                    f"  - {it['domain']} | v{it['profile_version']} | conf={it['confidence']:.2f} "
-                    f"| content={it['content_selector']!r} | nav={it['nav_type']} "
-                    f"| pw={it['requires_playwright']}",
+                    f"  - {doms} ({it['name']}) | toc={it['supports_toc']} "
+                    f"| pw={it['requires_playwright']} | lang={it['language'] or '-'}",
                     flush=True,
                 )
     return 0
 
 
 async def _handle_status(args: argparse.Namespace, settings: Settings) -> int:
-    profile_store = ProfileStore(settings.profiles_file)
-    profiles = await profile_store.load_all()
+    adapters = list_adapters()
+    site_domains = sorted({d for item in adapters for d in item.get("domains", [])})
 
     progress_dir = Path(settings.paths.progress_dir)
     stories: list[dict[str, Any]] = []
@@ -510,8 +404,8 @@ async def _handle_status(args: argparse.Namespace, settings: Settings) -> int:
             pass
 
     payload = {
-        "profiles_count": len(profiles),
-        "profile_domains": sorted(profiles.keys()),
+        "sites_count": len(adapters),
+        "site_domains": site_domains,
         "stories_count": len(stories),
         "stories": stories,
         "issues_file": str(issues_file),
@@ -522,7 +416,7 @@ async def _handle_status(args: argparse.Namespace, settings: Settings) -> int:
         _print_json(payload)
     else:
         print(f"📊 Trạng thái GoGetNovel v{__version__}", flush=True)
-        print(f"  - Profiles đã học: {len(profiles)} ({', '.join(sorted(profiles)) or 'trống'})", flush=True)
+        print(f"  - SiteAdapters: {len(adapters)} ({', '.join(site_domains) or 'trống'})", flush=True)
         print(f"  - Truyện đang theo dõi: {len(stories)}", flush=True)
         for st in stories:
             status_tag = "xong" if st["completed"] else "đang cào"
@@ -535,7 +429,15 @@ async def _handle_status(args: argparse.Namespace, settings: Settings) -> int:
 
 
 async def _handle_run(args: argparse.Namespace, settings: Settings) -> int:
-    profile_store = ProfileStore(settings.profiles_file)
+    from_ch = getattr(args, "from_chapter", None)
+    to_ch = getattr(args, "to_chapter", None)
+    if (from_ch is not None and from_ch < 1) or (to_ch is not None and to_ch < 1):
+        print("[ERR] --from và --to phải là số nguyên >= 1.", flush=True)
+        return 1
+    if from_ch is not None and to_ch is not None and from_ch > to_ch:
+        print(f"[ERR] --from ({from_ch}) không thể lớn hơn --to ({to_ch}).", flush=True)
+        return 1
+
     progress_store = ProgressStore(settings.paths.progress_dir)
     run_config = RunConfig.from_settings(settings)
 
@@ -561,11 +463,7 @@ async def _handle_run(args: argparse.Namespace, settings: Settings) -> int:
         if not target_path.exists():
             print(f"[ERR] Không tìm thấy file đầu vào: {target_input}", flush=True)
             return 1
-        urls, relearn_domains = parse_links(target_path)
-        if relearn_domains:
-            removed = await apply_relearn(relearn_domains, profile_store)
-            if removed:
-                print(f"  [Config] 🗑 Đã xóa {removed} profile theo chỉ thị !relearn", flush=True)
+        urls = parse_links(target_path)
 
         if not urls:
             print(f"[ERR] Không tìm thấy URL hợp lệ nào trong {target_input}", flush=True)
@@ -594,12 +492,14 @@ async def _handle_run(args: argparse.Namespace, settings: Settings) -> int:
             urls,
             pool=pool,
             pw_pool=pw_pool,
-            profile_store=profile_store,
             progress_store=progress_store,
             run_config=run_config,
+            from_chapter=from_ch,
+            to_chapter=to_ch,
             init_stagger=settings.scraper.init_stagger,
             on_chapter_done=on_ch_done,
             issue_reporter=None,
+            issues_file=settings.paths.issues_file,
             auto_heal_indexes=False,
             close_pools_on_finish=False,
         )
@@ -607,20 +507,20 @@ async def _handle_run(args: argparse.Namespace, settings: Settings) -> int:
         await close_pools(pool=pool, pw_pool=pw_pool, timeout=5.0)
 
     elapsed = format_elapsed(time.time() - t0)
-    missing_profiles = [r for r in results if isinstance(r, ProfileMissingError)]
+    missing_adapters = [r for r in results if isinstance(r, AdapterMissingError)]
     other_errors = [
-        r for r in results if isinstance(r, Exception) and not isinstance(r, ProfileMissingError)
+        r for r in results if isinstance(r, Exception) and not isinstance(r, AdapterMissingError)
     ]
 
-    if missing_profiles:
-        print("\n⚠️  Các domain chưa có profile (cần học qua Skill trước khi chạy tự động):", flush=True)
+    if missing_adapters:
+        print("\n⚠️  Các domain chưa có SiteAdapter (cần học qua Skill trước khi chạy tự động):", flush=True)
         seen_domains: set[str] = set()
-        for err in missing_profiles:
+        for err in missing_adapters:
             if err.domain not in seen_domains:
                 seen_domains.add(err.domain)
-                print(f"   - {err.domain} -> gogetnovel collect {err.url}", flush=True)
+                print(f"   - {err.domain} -> gogetnovel probe {err.url}", flush=True)
 
-    failed_count = len(missing_profiles) + len(other_errors)
+    failed_count = len(missing_adapters) + len(other_errors)
     print(f"\n{'─' * 60}", flush=True)
     if failed_count > 0:
         print(
@@ -647,17 +547,15 @@ async def async_main(argv: Sequence[str] | None = None) -> int:
         setup_logging()
 
     settings = get_settings()
-    apply_cli_overrides(args, settings)
+    apply_cli_overrides(settings, args)
 
     cmd = args.command or "run"
-    if cmd == "collect":
-        return await _handle_collect(args, settings)
-    if cmd == "test":
-        return await _handle_test(args, settings)
-    if cmd == "save":
-        return await _handle_save(args, settings)
-    if cmd == "profiles":
-        return await _handle_profiles(args, settings)
+    if cmd == "probe":
+        return await _handle_probe(args, settings)
+    if cmd == "verify":
+        return await _handle_verify(args, settings)
+    if cmd == "sites":
+        return await _handle_sites(args, settings)
     if cmd == "status":
         return await _handle_status(args, settings)
     return await _handle_run(args, settings)

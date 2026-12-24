@@ -24,7 +24,7 @@ from gogetnovel.html.cleaner import (
     strip_nav_edges,
 )
 from gogetnovel.html.filter import prepare_soup
-from gogetnovel.models import ImageRef, SiteProfile
+from gogetnovel.models import ImageRef
 
 
 @dataclass
@@ -45,7 +45,7 @@ class PageResult:
 def process_page(
     html: str,
     url: str,
-    profile: SiteProfile | dict[str, Any] | None = None,
+    profile: dict[str, Any] | Any | None = None,
     *,
     source: Literal["web", "epub", "txt"] = "web",
 ) -> PageResult:

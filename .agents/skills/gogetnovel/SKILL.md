@@ -1,124 +1,147 @@
 ---
 name: gogetnovel
 description: >-
-  Use this skill when the user wants to learn or repair a web novel site's scraping
-  profile, check saved site profiles or scraping progress/issues, or run GoGetNovel
-  to download and normalize web novels into Obsidian Markdown, translation text, or raw text.
+  Use this skill when the user wants to probe a web novel site, write or repair a
+  SiteAdapter in src/gogetnovel/sites/, verify an adapter offline or live, check
+  registered sites or scraping status/issues, or run GoGetNovel (probe, verify, run,
+  sites, status) to download and normalize web novels into Obsidian Markdown,
+  translation text, or raw text.
 ---
 
-# GoGetNovel — Hybrid AI-Skill + Automated Scraper
+# GoGetNovel — SiteAdapter + AI Skill Scraper
 
-GoGetNovel splits work cleanly:
-- **You (the Agent)** handle one-time site structure analysis, profile debugging, and quality inspection.
-- **The `gogetnovel` CLI** handles network fetching (Cloudflare/Playwright), DOM extraction, V1–V6 validation, resume state, image downloading, and bulk chapter scraping with zero LLM token cost.
+GoGetNovel splits responsibilities cleanly with **zero LLM API keys inside Python**:
+- **You (the AI Agent in IDE/CLI)** run safe probes, inspect compact probe artifacts (`summary.json`, `*_skeleton.html`, `network_xhr.json`), author or repair `src/gogetnovel/sites/<domain>.py`, verify contracts `C1`–`C5` offline, and inspect rendered Markdown previews.
+- **The `gogetnovel` CLI** (`gogetnovel` / `python -m gogetnovel` / `python main.py`) executes Safe-Probe caching, offline/live contract verification, resume state (`progress/`), image downloading, and bulk chapter scraping via `ObsidianWriter`, `TranslationWriter`, or `RawWriter`.
 
-> Before writing `draft_profile.json`, read [SiteProfile Schema & Pitfalls](./references/profile-guide.md).
+> Before writing or editing any `SiteAdapter`, read [SiteAdapter Guide & Verification Contracts](./references/adapter-guide.md).
+
+---
+
+## Anti-Ban / Safe-Probe Protocol (Mandatory)
+
+Follow all 5 rules strictly whenever probing or verifying a live site:
+
+1. **Cache-First Probe (max 1 request/URL):**
+   - `gogetnovel probe <url> --json` saves raw HTML, DOM skeletons, optional XHR JSON, and `summary.json` under `data/probe/<domain>/`.
+   - Re-running `probe` on a cached URL returns `cache_hit: true` with `network_requests: 0`.
+   - **Never** pass `--refresh` unless the user explicitly asks to re-fetch or the cached output is provably incomplete (e.g., an empty JS shell requiring `--playwright` or `--capture-xhr`).
+2. **Curl-Before-Playwright (sequential, never dual-engine parallel):**
+   - Default `probe` tries `curl_cffi` first (1 request) and only falls back sequentially to Playwright if `curl_cffi` hits `403`/Cloudflare challenge or visible text is `< 500` characters.
+   - Only pass `--playwright` or `--capture-xhr` when `js_suspected: true`, an empty JS shell is detected, or JSON/XHR API endpoints are needed.
+3. **Offline-First Verify (0 network requests while iterating):**
+   - `gogetnovel verify <domain> --json` runs **100% offline** against `data/probe/<domain>/`.
+   - Iterate on `src/gogetnovel/sites/<domain>.py` offline as many times as needed (`0` network requests).
+   - **Always read `data/probe/<domain>/preview/0001.md` (and `0002.md`, ...)** directly to inspect Markdown quality before touching `--live`.
+4. **Single Live Check & Hard Rate-Limit:**
+   - Run `gogetnovel verify <domain> --live --chapters 2 --json` **at most once**, only after offline `verify` passes `C1`–`C5` and Markdown previews are clean.
+   - Both `probe` and `verify --live` enforce `concurrency = 1`, random jitter delay (`>= 3–6s`; stricter domains use higher delays: RoyalRoad `6–14s`, ScribbleHub `4–10s`, Webnovel `3–7s`, 69shuba `12–25s`), and a natural `Referer` chain. Never run parallel probes or live verifies against the same domain.
+5. **Fail-Fast on Blocks (`403` / `429` / Cloudflare Turnstile / CAPTCHA):**
+   - If `status == "blocked"`, stop immediately — **never** retry blindly. Handle by `reason`:
+     - `rate_limited` (`429`): stop and wait for cooldown before trying again.
+     - `http_403` / `cloudflare_challenge`: retry **once** with `--playwright` only if the blocked attempt used `curl_cffi`; if still blocked, stop and report.
+     - `captcha_or_turnstile` / `captcha_or_interstitial`: hard stop and report to the user — never attempt to solve or bypass a CAPTCHA or Turnstile gate.
 
 ---
 
 ## Workflow
 
-### Step 0 — Check Existing Profiles & Status
+### Step 1 — Check Registered Sites & Status (`sites`, `status`)
 
-Always check whether the target domain already has a usable v3 profile before learning it:
+Check whether the target domain already has an adapter registered in `src/gogetnovel/sites/`:
 
 ```bash
-gogetnovel profiles --json
+gogetnovel sites --json
 ```
 
-If the user is asking about progress, errors, or why a story stopped, also inspect:
+If the user is checking progress, why a novel stopped, or recent errors, inspect:
 
 ```bash
 gogetnovel status --json
 ```
 
-If the domain already has a usable profile and the user just wants to scrape, skip to **Step 5**.
+If the domain already has a working `SiteAdapter` and the user just wants to download chapters, skip directly to **Step 4 (`run`)**.
 
 ---
 
-### Step 1 — Collect Sample Pages (`collect`)
+### Step 2 — Safe Probe (`probe`)
 
-Run `collect` on the novel URL (chapter URL or table-of-contents URL):
+Probe a novel TOC URL or chapter URL safely (defaults: `--kind auto`, `--chapters 2`):
 
 ```bash
-gogetnovel collect "<url>" --samples 5 --json
+gogetnovel probe "<url>" --json
 ```
 
-Read the returned JSON and inspect `status`:
+Optional flags when needed:
+- `--kind {auto,toc,chapter}`: force page classification when auto-detection guesses wrong.
+- `--chapters N`: max sample chapters to fetch alongside TOC/first page (default: `2`; pass `0` to fetch only `<url>`).
+- `--playwright`: force Playwright instead of trying `curl_cffi` first.
+- `--capture-xhr`: capture XHR/Fetch JSON responses via Playwright into `network_xhr.json` (truncated to `<= 2KB` per snippet).
+- `--refresh`: bypass local cache under `data/probe/<domain>/` and re-fetch from network.
 
-1. **`status == "needs_chapter1"`**:
-   - The URL is an index/TOC page whose Chapter 1 link was ambiguous.
-   - Inspect `index_links` (and `index_skeleton` if needed) inside `data/learn_cache/<domain>/bundle.json`.
-   - Pick the Chapter 1 URL and re-run:
-     ```bash
-     gogetnovel collect "<url>" --chapter1-url "<chapter1_url>" --samples 5 --json
-     ```
-2. **`status == "partial_samples"`** (fewer than 3 samples collected):
-   - Heuristic navigation failed after sample 1 or 2.
-   - Read `data/learn_cache/<domain>/bundle.json` (`skeletons` or raw `samples/01.html`), identify the Next-chapter CSS selector, and re-run:
-     ```bash
-     gogetnovel collect "<url>" --next-selector "<next_css>" --samples 5 --json
-     ```
-   - If the page looks empty/JS-rendered in `samples/01.html`, retry with `--use-playwright`.
-3. **`status == "ready"`**:
-   - Proceed to Step 2.
+Inspect the JSON output:
+1. **`status == "blocked"`**: obey **Anti-Ban Rule 5** immediately; inspect `blocked_at`, `status_code`, `reason`, and `suggestion`.
+2. **`status == "ok"`**:
+   - Read `data/probe/<domain>/summary.json` first (`toc`, `chapters`, `content_blocks`, `hidden_css_rules`, `detected_next_url`, `requires_playwright`, `js_suspected`, `xhr_endpoints`).
+   - Read the compressed skeletons (`toc_skeleton.html`, `ch01_skeleton.html`, `ch02_skeleton.html`) and `network_xhr.json` (if captured).
+   - Only open `*_raw.html` files when the skeleton hides critical detail (e.g., inline `<style>` rules, JS payloads, or ambiguous wrappers).
+   - If `js_suspected: true` or content/TOC came back empty, re-probe **once** with `--refresh --playwright` (or `--refresh --capture-xhr` for SPA/JSON APIs).
 
 ---
 
-### Step 2 — Analyze `bundle.json` & Write `draft_profile.json`
+### Step 3 — Write Adapter & Verify (`src/gogetnovel/sites/<domain>.py` + `verify`)
 
-Read `data/learn_cache/<domain>/bundle.json`. Focus on:
-- `candidates` (`content_candidates`, `title_candidates`, `next_candidates`, `best_guess`)
-- `skeletons` (compressed DOM of samples 1 and 2)
-- `repeated_lines` and `raw_titles`
-- `requires_playwright`
+Read [references/adapter-guide.md](./references/adapter-guide.md), then create or repair `src/gogetnovel/sites/<domain>.py`:
+- Use `DeclarativeAdapter` (~15–30 lines) for standard HTML sites.
+- Subclass `SiteAdapter` for paginated TOCs, JSON/XHR APIs, or custom URL/DOM normalization.
 
-Only open raw HTML files under `data/learn_cache/<domain>/samples/` if `skeletons` hides critical detail (e.g., inline `<style>` watermark rules, complex dropdown/JS navigation, or ambiguous wrappers).
+#### 3a. Offline Verify & Preview Inspection (0 network requests)
 
-Write a `SiteProfile` v3 JSON file to `data/learn_cache/<domain>/draft_profile.json` (see [references/profile-guide.md](./references/profile-guide.md) for all fields and rules).
-
----
-
-### Step 3 — Verify & Inspect Previews (`test`, 1–2 Rounds)
-
-Run offline verification (V1–V6) and generate Markdown previews:
+Run offline contract verification against `data/probe/<domain>/`:
 
 ```bash
-gogetnovel test <domain> --draft data/learn_cache/<domain>/draft_profile.json --preview 2 --json
+gogetnovel verify <domain> --json
 ```
 
-Do **both**:
-1. Check every rule `V1`–`V6` in the JSON output (`passed` must be `true`, exit code `0`).
-2. **Read the generated files** `data/learn_cache/<domain>/previews/01.md` and `02.md` directly. Verify there are no UI leftovers (comments, votes, author boxes, hidden watermarks), no missing paragraphs, clean chapter titles, and valid `next` URLs.
+*(Defaults: offline mode, `--chapters 3` when offline, `--min-chars 300`.)*
 
-If anything fails or looks dirty, refine `draft_profile.json` (`content_selector`, `remove_selectors`, `ads_keywords_learned`, `next_selector`, `title_selector`, `formatting_rules`) and re-run `test`.
+Verify **both**:
+1. All contract checks `C1`–`C5` in JSON pass (`passed == true`, exit code `0`).
+2. **Read every generated preview file** under `data/probe/<domain>/preview/` (`0001.md`, `0002.md`, ...) directly:
+   - Check YAML frontmatter (`story_name`, `author`, `language` when available from TOC).
+   - Confirm clean chapter title, complete prose, intact formatting/images, and zero UI/comment/ad/watermark leftovers.
 
-*(Optional final check)* When V1–V6 pass and previews look clean, you may run a 2-chapter isolated live check (writes only into `data/learn_cache/<domain>/live_test/`, never touching `Vault/`):
+Loop editing `src/gogetnovel/sites/<domain>.py` and re-running offline `gogetnovel verify <domain> --json` until `C1`–`C5` pass and previews are clean.
+
+#### 3b. Single Live Verify (and optional `--freeze`)
+
+Run **at most once** after Step 3a is 100% clean:
 
 ```bash
-gogetnovel test <domain> --draft data/learn_cache/<domain>/draft_profile.json --live 2 --json
+gogetnovel verify <domain> --live --chapters 2 --json
 ```
+
+- `--live` accepts up to `3` chapters (default `2`), runs sequentially with delay + `Referer`, and fails fast on blocks.
+- Add `--freeze` to save the verified HTML files into `tests/fixtures_local/sites/<domain>/` (`meta.json`, `toc.html`, `ch01.html`, ...) for offline `pytest` unit tests.
+- Re-check `passed == true` and inspect the updated `data/probe/<domain>/preview/*.md` files.
 
 ---
 
-### Step 4 — Save Verified Profile (`save`)
+### Step 4 — Run Automated Scraping (`run`)
 
-Once V1–V6 pass and the Markdown previews are clean, persist the profile:
-
-```bash
-gogetnovel save <domain> --draft data/learn_cache/<domain>/draft_profile.json --json
-```
-
-*(Pass `--clean-cache` if you want to remove `data/learn_cache/<domain>/` right after saving.)*
-
----
-
-### Step 5 — Run Automated Scraping (`run`)
-
-Run automatically (zero AI, zero tokens) on a single URL or the configured `links.md`:
+Run bulk scraping (zero AI, zero tokens) on a single URL or the configured `links.md`:
 
 ```bash
 gogetnovel run "<url_or_links_file>" --output-mode obsidian
 ```
 
-Or hand back to the user in Vietnamese with a concise summary: what profile was saved, what the preview looked like, and the exact command for future automatic runs (`python main.py` or `gogetnovel run`).
+Supported `run` arguments and flags:
+- `[input]`: optional single novel URL or path to `links.md`/`.txt` (defaults to `paths.links_file` in `config.toml`; `run` is also the default subcommand when omitted).
+- `--output-mode {obsidian,translate,raw}`: output format (`obsidian` default, `translate`, or `raw`).
+- `--output-dir DIR`: override output directory from `config.toml`.
+- `--from N` / `--to N`: 1-based chapter range (`>= 1`, `from <= to`) for TOC-first scraping / session range limits.
+- `--max-chapters N`: max chapters per novel in this run.
+- `--max-pw-instances N`: max concurrent Playwright instances (default: `2`).
+- `--per-host-concurrency N`: max concurrent requests per domain (default: `3`).
+
+When finished, report back to the user in Vietnamese with a concise summary: the adapter file path (`src/gogetnovel/sites/<domain>.py`), `C1`–`C5` & preview verification results, and the exact command for future automated runs.

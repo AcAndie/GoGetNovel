@@ -1,8 +1,9 @@
-"""runner.py — Điều phối chạy song song các task cào web tự động (0 AI API).
+"""runner.py — Điều phối chạy song song các task cào web tự động dùng SiteAdapter (0 AI API).
 
 Hỗ trợ:
-  - Đọc và phân tích cú pháp links.md / links.txt: URL hợp lệ, comment #, !relearn <domain>.
-  - Kiểm tra profile bắt buộc qua ProfileStore; nếu thiếu hoặc chưa usable -> raise ProfileMissingError.
+  - Đọc và phân tích cú pháp links.md / links.txt (URL hợp lệ, comment #).
+  - Tra cứu SiteAdapter bắt buộc qua registry; thiếu -> raise AdapterMissingError.
+  - Tự khởi tạo IssueReporter riêng cho từng truyện để ghi lỗi thật vào issues.md.
   - Cào các truyện song song qua asyncio.gather với giãn cách init_stagger.
   - Xử lý Ctrl+C an toàn: lưu tiến độ trong asyncio.shield, đóng pool không treo.
   - Tự động lọc lỗi transport/pipe trên Windows khi thoát.
@@ -14,31 +15,24 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from gogetnovel.html.ads import AdsFilter
 from gogetnovel.log import IssueReporter
-from gogetnovel.models import RunConfig, SiteProfile, StoryState
+from gogetnovel.models import RunConfig, StoryState
 from gogetnovel.settings import get_settings
-from gogetnovel.storage import ProfileStore, ProgressStore
+from gogetnovel.sites.registry import AdapterMissingError, get_adapter
+from gogetnovel.sites.registry import normalize_domain as _reg_normalize_domain
+from gogetnovel.storage import ProgressStore
 from gogetnovel.web.session import ScrapeSession
-from gogetnovel.web.start import ClassificationStore, resolve_start_url
+from gogetnovel.web.start import ClassificationStore
 from gogetnovel.writers.nav_injector import heal_missing_indexes
 
+if TYPE_CHECKING:
+    from gogetnovel.sites.base import SiteAdapter
+
 logger = logging.getLogger("gogetnovel.web.runner")
-
-
-class ProfileMissingError(RuntimeError):
-    """Báo lỗi khi domain chưa có SiteProfile v3 hợp lệ để cào tự động."""
-
-    def __init__(self, domain: str, url: str) -> None:
-        self.domain = domain
-        self.url = url
-        super().__init__(
-            f"Domain '{domain}' chưa có profile v3 hợp lệ. "
-            f"Hãy chạy Skill GoGetNovel hoặc lệnh: gogetnovel collect {url}"
-        )
 
 
 def silence_windows_transport_errors(loop: asyncio.AbstractEventLoop | None = None) -> None:
@@ -112,17 +106,7 @@ async def close_pools(
 
 def normalize_domain(domain_or_url: str) -> str:
     """Chuẩn hóa domain: chữ thường, bỏ www., bỏ port và đường dẫn nếu có."""
-    text = domain_or_url.strip().lower()
-    if "://" in text:
-        text = urlparse(text).netloc
-    elif "/" in text:
-        text = text.split("/", 1)[0]
-
-    if ":" in text:
-        text = text.split(":", 1)[0]
-    if text.startswith("www."):
-        text = text[4:]
-    return text.strip()
+    return _reg_normalize_domain(domain_or_url)
 
 
 def is_valid_url(url: str) -> bool:
@@ -134,8 +118,8 @@ def is_valid_url(url: str) -> bool:
         return False
 
 
-def parse_links(content_or_path: str | Path) -> tuple[list[str], list[str]]:
-    """Phân tích nội dung hoặc file links -> (urls, relearn_domains)."""
+def parse_links(content_or_path: str | Path) -> list[str]:
+    """Phân tích nội dung hoặc file links -> danh sách URL hợp lệ."""
     text: str
     if isinstance(content_or_path, Path):
         text = content_or_path.read_text(encoding="utf-8")
@@ -145,7 +129,6 @@ def parse_links(content_or_path: str | Path) -> tuple[list[str], list[str]]:
         text = str(content_or_path)
 
     urls: list[str] = []
-    relearn_domains: list[str] = []
 
     for raw_line in text.splitlines():
         line = raw_line.split("#", 1)[0].strip()
@@ -153,14 +136,10 @@ def parse_links(content_or_path: str | Path) -> tuple[list[str], list[str]]:
             continue
 
         if line.lower().startswith("!relearn"):
-            parts = line.split(None, 1)
-            if len(parts) == 2:
-                dom = normalize_domain(parts[1])
-                if dom:
-                    relearn_domains.append(dom)
-                    logger.info("Yêu cầu xóa profile để học lại cho domain: %s", dom)
-            else:
-                logger.warning("Bỏ qua chỉ thị !relearn không hợp lệ: %r", line)
+            logger.warning(
+                "Bỏ qua chỉ thị cũ '%s' — hãy sửa src/gogetnovel/sites/<domain>.py hoặc chạy `gogetnovel probe`.",
+                line,
+            )
             continue
 
         if is_valid_url(line):
@@ -168,26 +147,7 @@ def parse_links(content_or_path: str | Path) -> tuple[list[str], list[str]]:
         else:
             logger.warning("Bỏ qua URL không hợp lệ: %r", line)
 
-    return urls, relearn_domains
-
-
-async def apply_relearn(
-    relearn_domains: list[str],
-    profile_store: ProfileStore,
-) -> int:
-    """Xóa profile của các domain được yêu cầu re-learn (cả dạng thường và www.)."""
-    if not relearn_domains:
-        return 0
-
-    removed = 0
-    for dom in relearn_domains:
-        norm = normalize_domain(dom)
-        variants = {norm, f"www.{norm}"}
-        for v in variants:
-            if await profile_store.delete(v):
-                removed += 1
-                logger.info("Đã xóa profile '%s' để học lại qua Skill", v)
-    return removed
+    return urls
 
 
 async def run_novel_task(
@@ -196,18 +156,21 @@ async def run_novel_task(
     index: int = 0,
     pool: Any,
     pw_pool: Any = None,
-    profile_store: ProfileStore,
+    adapter: SiteAdapter | None = None,
     progress_store: ProgressStore | None = None,
     run_config: RunConfig | None = None,
+    from_chapter: int | None = None,
+    to_chapter: int | None = None,
     init_stagger: float = 0.0,
     sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
     on_chapter_done: Callable[[], Any] | None = None,
     issue_reporter: IssueReporter | None = None,
+    issues_file: str | Path | None = None,
     classify_cache: ClassificationStore | None = None,
     prefetched_chapters: list[tuple[str, str]] | dict[str, str] | None = None,
     ads_filter: Any = None,
 ) -> StoryState:
-    """Thực hiện tác vụ cào một bộ truyện web (bắt buộc phải có profile trước)."""
+    """Thực hiện tác vụ cào một bộ truyện web qua SiteAdapter (0 request nếu thiếu adapter)."""
     domain = normalize_domain(url)
     cfg = run_config or RunConfig()
     prog_store = progress_store or ProgressStore()
@@ -217,50 +180,30 @@ async def run_novel_task(
         logger.info("[%s] Task #%d giãn cách khởi động %.1fs...", domain, index, delay)
         await sleep_fn(delay)
 
-    resolved_url = url
-    try:
-        prefetched_html = None
-        if prefetched_chapters:
-            if isinstance(prefetched_chapters, dict):
-                prefetched_html = prefetched_chapters.get(url)
-            else:
-                for u, h in prefetched_chapters:
-                    if u == url:
-                        prefetched_html = h
-                        break
+    site_adapter = adapter or get_adapter(url)
+    session_ads = ads_filter if ads_filter is not None else AdsFilter.load(domain)
 
-        resolved_url, _ = await resolve_start_url(
-            url,
-            pool=pool,
-            pw_pool=pw_pool,
-            cache_store=classify_cache,
-            prefetched_html=prefetched_html,
+    task_reporter = issue_reporter
+    if task_reporter is None:
+        target_issues = (
+            Path(issues_file)
+            if issues_file is not None
+            else Path(get_settings().paths.issues_file)
         )
-    except asyncio.CancelledError:
-        raise
-    except Exception as e:
-        logger.warning("[%s] Phân loại URL thất bại cho %s: %s (dùng URL ban đầu)", domain, url, e)
-        resolved_url = url
-
-    resolved_domain = normalize_domain(resolved_url)
-
-    profile: SiteProfile | None = await profile_store.get(resolved_domain)
-    if profile is None or not profile.is_usable():
-        raise ProfileMissingError(resolved_domain, resolved_url)
-
-    session_ads = ads_filter if ads_filter is not None else AdsFilter.load(resolved_domain)
+        task_reporter = IssueReporter(domain=domain, issues_file=target_issues)
 
     session = ScrapeSession(
-        start_url=resolved_url,
-        profile=profile,
+        start_url=url,
+        adapter=site_adapter,
         pool=pool,
         pw_pool=pw_pool,
         progress_store=prog_store,
-        profile_store=profile_store,
         run_config=cfg,
         ads_filter=session_ads,
-        issue_reporter=issue_reporter,
+        issue_reporter=task_reporter,
         prefetched_chapters=prefetched_chapters,
+        from_chapter=from_chapter,
+        to_chapter=to_chapter,
         sleep_fn=sleep_fn,
         on_chapter_done=on_chapter_done,
     )
@@ -273,13 +216,15 @@ async def run_web_tasks(
     *,
     pool: Any,
     pw_pool: Any = None,
-    profile_store: ProfileStore | None = None,
     progress_store: ProgressStore | None = None,
     run_config: RunConfig | None = None,
+    from_chapter: int | None = None,
+    to_chapter: int | None = None,
     init_stagger: float | None = None,
     sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
     on_chapter_done: Callable[[], Any] | None = None,
     issue_reporter: IssueReporter | None = None,
+    issues_file: str | Path | None = None,
     classify_cache: ClassificationStore | None = None,
     auto_heal_indexes: bool = True,
     close_pools_on_finish: bool = False,
@@ -287,7 +232,6 @@ async def run_web_tasks(
     """Chạy song song các tác vụ cào truyện web từ danh sách URL hoặc file links."""
     silence_windows_transport_errors()
 
-    prof_store = profile_store or ProfileStore()
     prog_store = progress_store or ProgressStore()
     cfg = run_config or RunConfig()
 
@@ -299,10 +243,7 @@ async def run_web_tasks(
 
     urls: list[str] = []
     if isinstance(urls_or_file, (str, Path)):
-        parsed_urls, relearn_domains = parse_links(urls_or_file)
-        if relearn_domains:
-            await apply_relearn(relearn_domains, prof_store)
-        urls = parsed_urls
+        urls = parse_links(urls_or_file)
     else:
         urls = [u.strip() for u in urls_or_file if is_valid_url(u)]
 
@@ -325,13 +266,15 @@ async def run_web_tasks(
             index=i,
             pool=pool,
             pw_pool=pw_pool,
-            profile_store=prof_store,
             progress_store=prog_store,
             run_config=cfg,
+            from_chapter=from_chapter,
+            to_chapter=to_chapter,
             init_stagger=init_stagger,
             sleep_fn=sleep_fn,
             on_chapter_done=on_chapter_done,
             issue_reporter=issue_reporter,
+            issues_file=issues_file,
             classify_cache=classify_cache,
         )
         for i, url in enumerate(urls)
@@ -352,8 +295,7 @@ async def run_web_tasks(
 
 
 __all__ = [
-    "ProfileMissingError",
-    "apply_relearn",
+    "AdapterMissingError",
     "close_pools",
     "is_valid_url",
     "normalize_domain",

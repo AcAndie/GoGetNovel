@@ -98,13 +98,21 @@ def test_prepare_soup_invisible_elements() -> None:
 
 def test_prepare_soup_known_noise_selectors() -> None:
     assert len(KNOWN_NOISE_SELECTORS) > 0
-    assert "#profile_top" in KNOWN_NOISE_SELECTORS
+    assert ".comment-container" in KNOWN_NOISE_SELECTORS
+    assert "#chapter-comments" in KNOWN_NOISE_SELECTORS
+    assert ".reading-settings" in KNOWN_NOISE_SELECTORS
+
+    # Các selector đặc thù của từng site đã được tách khỏi bộ lọc global
+    assert "#profile_top" not in KNOWN_NOISE_SELECTORS
+    assert ".author-note-portlet" not in KNOWN_NOISE_SELECTORS
+    assert ".cha-info" not in KNOWN_NOISE_SELECTORS
+    assert "anno > sup" not in KNOWN_NOISE_SELECTORS
 
     html = """
     <div>
-      <div class="author-note-portlet">Author note sidebar widget</div>
       <div class="comment-container">Comments section</div>
-      <div id="profile_top">FFN story metadata</div>
+      <div id="chapter-comments">Chapter comments</div>
+      <div class="author-bio-box">Author bio</div>
       <div class="reading-settings">Reading settings</div>
       <div class="chapter-content">
         <p>Chapter body</p>
@@ -114,9 +122,9 @@ def test_prepare_soup_known_noise_selectors() -> None:
     soup = prepare_soup(html)
     text = soup.get_text()
 
-    assert "Author note sidebar widget" not in text
     assert "Comments section" not in text
-    assert "FFN story metadata" not in text
+    assert "Chapter comments" not in text
+    assert "Author bio" not in text
     assert "Reading settings" not in text
     assert "Chapter body" in text
 
@@ -233,6 +241,14 @@ def test_prepare_soup_webnovel_noise() -> None:
     """
     soup = prepare_soup(
         html,
+        remove_selectors=[
+            ".cha-info",
+            ".cha-page-ft",
+            ".j_power_rank_wrap",
+            ".j_bottom_comment_area",
+            ".para-comment",
+            "anno > sup",
+        ],
         content_selector="div.cha-page",
     )
     text = soup.get_text()

@@ -1,6 +1,6 @@
-"""tests/test_scrape_session_offline.py — Unit test toàn diện cho ScrapeSession với Fake Fetcher (Task 5.7).
+"""tests/test_scrape_session_offline.py — Unit test toàn diện cho ScrapeSession với SiteAdapter (offline).
 
-Kiểm thử offline toàn diện các guards trong §6.2:
+Kiểm thử offline toàn diện các guards:
   1. Vòng lặp chương cuối RoyalRoad (chặn slug_increment, không lặp vô tận).
   2. Trùng nội dung (duplicate fingerprint guard, không ghi đè, tìm next không dùng slug_increment).
   3. Story-ID lệch (Story-ID guard, không nhảy sang truyện khác).
@@ -16,8 +16,9 @@ from typing import Any
 
 import pytest
 
-from gogetnovel.models import RunConfig, SiteProfile
-from gogetnovel.storage import ProfileStore, ProgressStore
+from gogetnovel.models import RunConfig
+from gogetnovel.sites.base import DeclarativeAdapter
+from gogetnovel.storage import ProgressStore
 from gogetnovel.web.session import ScrapeSession
 
 _SAMPLE_PROSE = """
@@ -62,13 +63,33 @@ class FakeSessionPool:
         pass
 
 
+class _RoyalRoadOfflineAdapter(DeclarativeAdapter):
+    domains = ("royalroad.com",)
+    content_selector = "div.chapter-inner"
+    title_selector = "h1"
+    next_selector = "div.nav-next a.btn"
+    chapter_url_pattern = r"https://www\.royalroad\.com/fiction/\d+/.*?/chapter/\d+/.*"
+
+
+class _GenericOfflineAdapter(DeclarativeAdapter):
+    domains = ("example.com",)
+    content_selector = "div.content"
+    title_selector = "h1"
+    next_selector = "a.next-btn"
+
+
+class _RoyalRoadStoryIdAdapter(DeclarativeAdapter):
+    domains = ("royalroad.com",)
+    content_selector = "div.content"
+    title_selector = "h1"
+    next_selector = "a.next-btn"
+
+
 @pytest.fixture
-def base_stores(tmp_path: Path) -> tuple[ProfileStore, ProgressStore, RunConfig]:
-    prof_file = tmp_path / "site_profiles.json"
-    prof_store = ProfileStore(prof_file)
+def base_stores(tmp_path: Path) -> tuple[ProgressStore, RunConfig]:
     prog_store = ProgressStore(tmp_path / "progress")
     run_cfg = RunConfig(output_dir=str(tmp_path / "output"))
-    return prof_store, prog_store, run_cfg
+    return prog_store, run_cfg
 
 
 # ── Ca 1: Vòng lặp chương cuối RoyalRoad (chặn slug_increment) ────────────────
@@ -77,24 +98,13 @@ def base_stores(tmp_path: Path) -> tuple[ProfileStore, ProgressStore, RunConfig]
 @pytest.mark.asyncio
 async def test_guard_royalroad_last_chapter_slug_increment_blocked(
     tmp_path: Path,
-    base_stores: tuple[ProfileStore, ProgressStore, RunConfig],
+    base_stores: tuple[ProgressStore, RunConfig],
 ) -> None:
     """RoyalRoad: URL dạng /chapter/<id>/<slug> không được dùng slug_increment ở chương cuối."""
-    prof_store, prog_store, run_cfg = base_stores
-
-    profile = SiteProfile(
-        domain="royalroad.com",
-        profile_version=3,
-        content_selector="div.chapter-inner",
-        title_selector="h1",
-        next_selector="div.nav-next a.btn",
-        chapter_url_pattern=r"https://www\.royalroad\.com/fiction/\d+/.*?/chapter/\d+/.*",
-    )
-    await prof_store.save(profile)
+    prog_store, run_cfg = base_stores
 
     last_chap_url = "https://www.royalroad.com/fiction/55418/rock-falls/chapter/1101742/epilogue-2-sisyphus"
 
-    # Đọc HTML từ fixture local nếu có, ngược lại dùng HTML giả lập RoyalRoad
     fixture_local = (
         Path(__file__).parent
         / "fixtures_local/web/www.royalroad.com/rock_falls_last_chapter/0001.html"
@@ -106,7 +116,6 @@ async def test_guard_royalroad_last_chapter_slug_increment_blocked(
         <!DOCTYPE html><html><body>
           <h1>Epilogue 2: Sisyphus</h1>
           <div class="chapter-inner">{_SAMPLE_PROSE}</div>
-          <!-- Nút next bị disabled hoặc không có href hợp lệ -->
           <div class="nav-next"><a class="btn disabled">Next Chapter</a></div>
         </body></html>
         """
@@ -115,22 +124,18 @@ async def test_guard_royalroad_last_chapter_slug_increment_blocked(
 
     session = ScrapeSession(
         start_url=last_chap_url,
-        profile=profile,
+        adapter=_RoyalRoadOfflineAdapter(),
         pool=fake_pool,
         progress_store=prog_store,
-        profile_store=prof_store,
         run_config=run_cfg,
         sleep_fn=lambda _: asyncio.sleep(0),
     )
 
     state = await session.run()
 
-    # Xác nhận: cào đúng 1 chương cuối và dừng lại, KHÔNG tạo slug_increment 'epilogue-3-sisyphus'
     assert state.chapter_count == 1
     assert state.completed is True
-    # Gọi fetch cho URL này (1 lần ở setup classification + 1 lần ở step)
     assert fake_pool.calls[last_chap_url] >= 1
-    # Không có URL bịa slug_increment nào khác được fetch
     assert len(fake_pool.calls) == 1
 
 
@@ -140,23 +145,14 @@ async def test_guard_royalroad_last_chapter_slug_increment_blocked(
 @pytest.mark.asyncio
 async def test_guard_duplicate_content_fingerprint(
     tmp_path: Path,
-    base_stores: tuple[ProfileStore, ProgressStore, RunConfig],
+    base_stores: tuple[ProgressStore, RunConfig],
 ) -> None:
     """Chương 2 có nội dung trùng lặp với Chương 1 (lỗi/khóa chương) -> đánh dấu DUPLICATE, không ghi đè, tìm next."""
-    prof_store, prog_store, run_cfg = base_stores
-
-    profile = SiteProfile(
-        domain="example.com",
-        profile_version=3,
-        content_selector="div.content",
-        title_selector="h1",
-        next_selector="a.next-btn",
-    )
-    await prof_store.save(profile)
+    prog_store, run_cfg = base_stores
 
     u1 = "https://example.com/novel/my-novel/ch1"
-    u2 = "https://example.com/novel/my-novel/ch2"  # Nội dung trùng ch1
-    u3 = "https://example.com/novel/my-novel/ch3"  # Nội dung mới
+    u2 = "https://example.com/novel/my-novel/ch2"
+    u3 = "https://example.com/novel/my-novel/ch3"
 
     h1 = f"""
     <!DOCTYPE html><html><body>
@@ -165,7 +161,6 @@ async def test_guard_duplicate_content_fingerprint(
       <a class="next-btn" href="{u2}">Next</a>
     </body></html>
     """
-    # ch2 nội dung giống y hệt ch1, next trỏ sang ch3
     h2 = f"""
     <!DOCTYPE html><html><body>
       <h1>Chapter 2 (Locked Notice)</h1>
@@ -184,17 +179,15 @@ async def test_guard_duplicate_content_fingerprint(
 
     session = ScrapeSession(
         start_url=u1,
-        profile=profile,
+        adapter=_GenericOfflineAdapter(),
         pool=fake_pool,
         progress_store=prog_store,
-        profile_store=prof_store,
         run_config=run_cfg,
         sleep_fn=lambda _: asyncio.sleep(0),
     )
 
     state = await session.run()
 
-    # Tổng số chương hợp lệ được ghi là 2 (ch1 và ch3), ch2 bị bỏ qua vì duplicate
     assert state.chapter_count == 2
     assert u2 in session.visited_urls
     assert state.completed is True
@@ -206,19 +199,10 @@ async def test_guard_duplicate_content_fingerprint(
 @pytest.mark.asyncio
 async def test_guard_story_id_mismatch(
     tmp_path: Path,
-    base_stores: tuple[ProfileStore, ProgressStore, RunConfig],
+    base_stores: tuple[ProgressStore, RunConfig],
 ) -> None:
     """Next URL trỏ sang một truyện hoàn toàn khác -> Story-ID guard chặn dừng."""
-    prof_store, prog_store, run_cfg = base_stores
-
-    profile = SiteProfile(
-        domain="royalroad.com",
-        profile_version=3,
-        content_selector="div.content",
-        title_selector="h1",
-        next_selector="a.next-btn",
-    )
-    await prof_store.save(profile)
+    prog_store, run_cfg = base_stores
 
     u1 = "https://www.royalroad.com/fiction/11111/story-alpha/chapter/1/intro"
     u_other = "https://www.royalroad.com/fiction/99999/story-beta/chapter/1/intro"
@@ -241,17 +225,15 @@ async def test_guard_story_id_mismatch(
 
     session = ScrapeSession(
         start_url=u1,
-        profile=profile,
+        adapter=_RoyalRoadStoryIdAdapter(),
         pool=fake_pool,
         progress_store=prog_store,
-        profile_store=prof_store,
         run_config=run_cfg,
         sleep_fn=lambda _: asyncio.sleep(0),
     )
 
     state = await session.run()
 
-    # Đã cào xong ch1 và dừng lại vì next URL lệch Story-ID (/fiction/99999/ != /fiction/11111/)
     assert state.chapter_count == 1
     assert u_other not in fake_pool.calls
 
@@ -262,19 +244,10 @@ async def test_guard_story_id_mismatch(
 @pytest.mark.asyncio
 async def test_guard_index_page(
     tmp_path: Path,
-    base_stores: tuple[ProfileStore, ProgressStore, RunConfig],
+    base_stores: tuple[ProgressStore, RunConfig],
 ) -> None:
     """Next URL trỏ về trang index/mục lục của truyện -> Index guard nhận diện và kết thúc."""
-    prof_store, prog_store, run_cfg = base_stores
-
-    profile = SiteProfile(
-        domain="example.com",
-        profile_version=3,
-        content_selector="div.content",
-        title_selector="h1",
-        next_selector="a.next-btn",
-    )
-    await prof_store.save(profile)
+    prog_store, run_cfg = base_stores
 
     u1 = "https://example.com/novel/my-book/chapter-1"
     u_index = "https://example.com/novel/my-book"
@@ -286,7 +259,6 @@ async def test_guard_index_page(
       <a class="next-btn" href="{u_index}">Next</a>
     </body></html>
     """
-    # Trang index: danh sách chương dạng link, không có nội dung văn xuôi
     h_index = """
     <!DOCTYPE html><html><body>
       <h1>My Book - Table of Contents</h1>
@@ -304,10 +276,9 @@ async def test_guard_index_page(
 
     session = ScrapeSession(
         start_url=u1,
-        profile=profile,
+        adapter=_GenericOfflineAdapter(),
         pool=fake_pool,
         progress_store=prog_store,
-        profile_store=prof_store,
         run_config=run_cfg,
         sleep_fn=lambda _: asyncio.sleep(0),
     )
@@ -324,19 +295,10 @@ async def test_guard_index_page(
 @pytest.mark.asyncio
 async def test_guard_max_empty_streak_and_reset(
     tmp_path: Path,
-    base_stores: tuple[ProfileStore, ProgressStore, RunConfig],
+    base_stores: tuple[ProgressStore, RunConfig],
 ) -> None:
-    """5 chương rỗng liên tiếp -> dừng và ghi issues.md; nếu có chương xen kẽ -> reset streak."""
-    prof_store, prog_store, run_cfg = base_stores
-
-    profile = SiteProfile(
-        domain="example.com",
-        profile_version=3,
-        content_selector="div.content",
-        title_selector="h1",
-        next_selector="a.next-btn",
-    )
-    await prof_store.save(profile)
+    """5 chương rỗng liên tiếp -> dừng; nếu có chương xen kẽ -> reset streak."""
+    prog_store, run_cfg = base_stores
 
     def empty_html(next_url: str | None) -> str:
         next_tag = f'<a class="next-btn" href="{next_url}">Next</a>' if next_url else ""
@@ -348,7 +310,6 @@ async def test_guard_max_empty_streak_and_reset(
             "<footer>Footer content with copyright and disclaimers</footer></body></html>"
         )
 
-    # Trường hợp A: 5 chương rỗng liên tiếp -> dừng ở chương 5
     prefix_a = "https://example.com/novel/empty-streak/ch"
     mapping_a = {
         f"{prefix_a}1": empty_html(f"{prefix_a}2"),
@@ -362,21 +323,18 @@ async def test_guard_max_empty_streak_and_reset(
     pool_a = FakeSessionPool(mapping_a)
     session_a = ScrapeSession(
         start_url=f"{prefix_a}1",
-        profile=profile,
+        adapter=_GenericOfflineAdapter(),
         pool=pool_a,
         progress_store=prog_store,
-        profile_store=prof_store,
         run_config=run_cfg,
         max_empty_streak=5,
         sleep_fn=lambda _: asyncio.sleep(0),
     )
     state_a = await session_a.run()
 
-    # Dừng tại ch5 (đúng 5 chương rỗng), ch6 không bao giờ được gọi
     assert state_a.chapter_count == 0
     assert f"{prefix_a}6" not in pool_a.calls
 
-    # Trường hợp B: e1(rỗng), e2(rỗng), e3(tốt), e4(rỗng), e5(rỗng) -> không dừng ở e5
     prefix_b = "https://example.com/novel/reset-streak/ch"
     mapping_b = {
         f"{prefix_b}1": empty_html(f"{prefix_b}2"),
@@ -389,17 +347,15 @@ async def test_guard_max_empty_streak_and_reset(
     pool_b = FakeSessionPool(mapping_b)
     session_b = ScrapeSession(
         start_url=f"{prefix_b}1",
-        profile=profile,
+        adapter=_GenericOfflineAdapter(),
         pool=pool_b,
         progress_store=prog_store,
-        profile_store=prof_store,
         run_config=run_cfg,
         max_empty_streak=5,
         sleep_fn=lambda _: asyncio.sleep(0),
     )
     state_b = await session_b.run()
 
-    # Streak được reset tại b3, tổng số chương hợp lệ ghi được là 1
     assert state_b.chapter_count == 1
     assert pool_b.calls[f"{prefix_b}5"] == 1
 
@@ -410,27 +366,19 @@ async def test_guard_max_empty_streak_and_reset(
 @pytest.mark.asyncio
 async def test_guard_http_429_rate_limited(
     tmp_path: Path,
-    base_stores: tuple[ProfileStore, ProgressStore, RunConfig],
+    base_stores: tuple[ProgressStore, RunConfig],
 ) -> None:
     """HTTP 429 trả về RATE_LIMITED, không coi là hoàn thành, dừng khi chạm max_consecutive_errors."""
-    prof_store, prog_store, run_cfg = base_stores
-
-    profile = SiteProfile(
-        domain="example.com",
-        profile_version=3,
-        content_selector="div.content",
-    )
-    await prof_store.save(profile)
+    prog_store, run_cfg = base_stores
 
     u1 = "https://example.com/novel/test-429/ch1"
     fake_pool = FakeSessionPool({u1: (429, "")})
 
     session = ScrapeSession(
         start_url=u1,
-        profile=profile,
+        adapter=_GenericOfflineAdapter(),
         pool=fake_pool,
         progress_store=prog_store,
-        profile_store=prof_store,
         run_config=run_cfg,
         max_consecutive_errors=2,
         timeout_backoff_base=0.01,
@@ -439,8 +387,6 @@ async def test_guard_http_429_rate_limited(
 
     state = await session.run()
 
-    # Không coi là hoàn thành, không tăng chapter_count
     assert state.chapter_count == 0
     assert state.completed is False
-    # Gọi 1 lần ở setup() + 2 lần ở vòng lặp run() = 3 lần
     assert fake_pool.calls[u1] == 3

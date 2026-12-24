@@ -24,7 +24,7 @@ from urllib.parse import urljoin, urlparse
 from bs4 import BeautifulSoup
 
 from gogetnovel.extract.nav import RE_CHAP_KW, RE_CHAP_URL, detect_page_type
-from gogetnovel.models import PageClassification, SiteProfile
+from gogetnovel.models import PageClassification
 from gogetnovel.net.http import DomainSessionPool, fetch_page
 from gogetnovel.settings import get_settings
 from gogetnovel.storage import atomic_write_json
@@ -105,11 +105,17 @@ def build_story_id_regex(url: str) -> str | None:
     return None
 
 
-def is_chapter_url(url: str, profile: SiteProfile | None = None) -> bool:
+def is_chapter_url(url: str, profile: dict[str, Any] | Any | None = None) -> bool:
     """Kiểm tra URL có phải là URL chương truyện không."""
-    if profile and profile.chapter_url_pattern:
+    pattern: str | None = None
+    if isinstance(profile, dict):
+        pattern = profile.get("chapter_url_pattern")
+    elif profile is not None:
+        pattern = getattr(profile, "chapter_url_pattern", None)
+
+    if pattern:
         try:
-            if re.search(profile.chapter_url_pattern, url, re.IGNORECASE):
+            if re.search(pattern, url, re.IGNORECASE):
                 return True
         except re.error:
             pass

@@ -11,9 +11,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from gogetnovel.models import SiteProfile
 from gogetnovel.settings import get_settings
-from gogetnovel.storage import ProfileStore, atomic_write_json, atomic_write_text
+from gogetnovel.storage import atomic_write_json, atomic_write_text
 from gogetnovel.writers.nav_injector import INDEX_FILENAME
 
 logger = logging.getLogger(__name__)
@@ -248,23 +247,6 @@ class AdsFilter:
             story_title=story_title,
         )
 
-    def inject_from_profile(self, profile: SiteProfile | dict[str, Any] | None) -> int:
-        """Nạp danh sách ads_keywords_learned từ SiteProfile vào bộ lọc."""
-        if profile is None:
-            return 0
-        if hasattr(profile, "ads_keywords_learned"):
-            kws = list(profile.ads_keywords_learned or [])
-        elif isinstance(profile, dict):
-            kws = list(profile.get("ads_keywords_learned") or [])
-        else:
-            return 0
-
-        before = len(self._keywords)
-        for kw in kws:
-            if isinstance(kw, str) and is_valid_ads_keyword(kw, story_title=self._story_title):
-                self._keywords.add(kw.lower().strip())
-        return len(self._keywords) - before
-
     # ── Filtering & Edge Scanning ─────────────────────────────────────────────
 
     def filter(self, content: str, chapter_url: str = "") -> str:
@@ -471,8 +453,6 @@ class AdsFilter:
     async def finalize(
         self,
         *,
-        profile: SiteProfile | None = None,
-        profile_store: ProfileStore | None = None,
         output_dir: str | Path | None = None,
         total_chapters: int = 0,
         cancelled: bool = False,
@@ -525,20 +505,6 @@ class AdsFilter:
                     removed_from_files,
                     output_dir,
                 )
-
-        # 4. Cập nhật vào SiteProfile nếu có
-        if newly_learned and profile is not None:
-            existing_prof_kws = set(profile.ads_keywords_learned or [])
-            updated_kws = list(existing_prof_kws | set(newly_learned))
-            if len(updated_kws) > len(existing_prof_kws):
-                profile.ads_keywords_learned = sorted(updated_kws)
-                if profile_store is not None:
-                    try:
-                        await profile_store.save(profile)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as e:
-                        logger.warning("[Ads] Không thể cập nhật ads_keywords vào ProfileStore: %s", e)
 
         self.save_pending_review(domain_slug, verified_results or None)
         await asyncio.to_thread(self.save)

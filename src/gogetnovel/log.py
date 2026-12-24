@@ -71,7 +71,7 @@ def _atomic_prepend_to_markdown(file_path: Path, new_content: str) -> None:
 
         # Chuẩn bị nội dung hợp nhất
         if not existing_text.strip():
-            final_content = f"# Issue Log — Cào Text\n\n{new_content.strip()}\n"
+            final_content = f"# Issue Log — GoGetNovel\n\n{new_content.strip()}\n"
         else:
             lines = existing_text.splitlines(keepends=True)
             # Nếu có header cấp 1 "# ...", giữ lại header ở đầu rồi chèn nội dung mới
@@ -186,7 +186,7 @@ def setup_logging(
     verbose: bool = False,
     stream: Any = None,
 ) -> None:
-    """Thiết lập cấu hình logging console tinh gọn cho Cào Text."""
+    """Thiết lập cấu hình logging console tinh gọn cho GoGetNovel."""
     target_level = logging.DEBUG if verbose else level
     out_stream = stream or sys.stdout
 

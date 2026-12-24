@@ -8,7 +8,7 @@
 #   CLI flag (--output-mode ...) > env > config.toml > code default
 #
 # Mọi giá trị optional — comment out hoặc xóa = dùng default trong code.
-# Không cần API key: AI từ CLI/IDE đọc bundle qua Skill để học site mới.
+# Không cần API key: AI từ CLI/IDE đọc output `gogetnovel probe` qua Skill để viết SiteAdapter.
 # ─────────────────────────────────────────────────────────────────────────────
 
 
@@ -54,18 +54,6 @@ init_stagger = 2.0
 empty_backoff_schedule = [60, 120, 300]
 
 
-# ── Learning Phase (Skill Collect) ───────────────────────────────────────────
-[learning]
-# Số chapter mẫu thu thập lúc chạy `gogetnovel collect`
-samples = 5
-
-# Min char content để chapter được tính là valid trong learning
-min_content = 300
-
-# Profile cũ hơn N ngày → cảnh báo hết hạn khi chạy
-profile_max_age_days = 30
-
-
 # ── HTTP ─────────────────────────────────────────────────────────────────────
 [http]
 # Request timeout per fetch (seconds)
@@ -83,9 +71,9 @@ min_diff_chars = 500    # Giảm = aggressive hơn
 # ── Paths ────────────────────────────────────────────────────────────────────
 # Đường dẫn relative tới project root.
 [paths]
-data_dir       = "data"
-learn_cache_dir = "data/learn_cache"
-output_dir     = "Vault/Novels"
-progress_dir   = "progress"
-links_file     = "Vault/_Scraper/links.md"
-issues_file    = "Vault/_Scraper/issues.md"
+data_dir     = "data"
+probe_dir    = "data/probe"
+output_dir   = "Vault/Novels"
+progress_dir = "progress"
+links_file   = "Vault/_Scraper/links.md"
+issues_file  = "Vault/_Scraper/issues.md"

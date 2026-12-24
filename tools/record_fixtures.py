@@ -34,12 +34,11 @@ from bs4 import BeautifulSoup  # noqa: E402
 from gogetnovel.extract.nav import find_next_url  # noqa: E402
 from gogetnovel.net.browser import PlaywrightPool  # noqa: E402
 from gogetnovel.net.http import DomainSessionPool, fetch_page, get_delay  # noqa: E402
-from gogetnovel.storage import ProfileStore  # noqa: E402
+from gogetnovel.sites.registry import find_adapter  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
 FIXTURES_WEB_ROOT = PROJECT_ROOT / "tests" / "fixtures_local" / "web"
-PROFILES_FILE = "data/site_profiles.json"
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -100,7 +99,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--domain",
         default=None,
-        help="Domain key trong site_profiles.json (mặc định lấy từ --url).",
+        help="Domain dùng để tra cứu SiteAdapter (mặc định lấy từ --url).",
     )
     parser.add_argument(
         "--chapters",
@@ -141,26 +140,21 @@ async def record_story_fixtures(
     target_dir = out_root / parsed_domain / slug
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    store = ProfileStore(PROJECT_ROOT / PROFILES_FILE)
-    prof_obj = await store.get(parsed_domain)
-    profile: dict[str, Any] = prof_obj.model_dump(mode="json") if prof_obj else {}
-    if not profile:
-        # Thử fallback bỏ/thêm www.
-        alt_domain = (
-            parsed_domain.removeprefix("www.")
-            if parsed_domain.startswith("www.")
-            else f"www.{parsed_domain}"
-        )
-        alt_obj = await store.get(alt_domain)
-        if alt_obj:
-            profile = alt_obj.model_dump(mode="json")
-            logger.info("Dùng profile từ domain tương đương: %s", alt_domain)
-
-    if not profile:
+    adapter = find_adapter(parsed_domain)
+    profile: dict[str, Any] = {}
+    if adapter is not None:
+        profile = {
+            "requires_playwright": bool(getattr(adapter, "requires_playwright", False)),
+            "content_selector": getattr(adapter, "content_selector", None),
+            "title_selector": getattr(adapter, "title_selector", None),
+            "next_selector": getattr(adapter, "next_selector", None),
+            "nav_type": getattr(adapter, "nav_type", None),
+            "remove_selectors": list(getattr(adapter, "remove_selectors", ()) or ()),
+        }
+    else:
         logger.warning(
-            "Không tìm thấy profile cho %s trong %s — sẽ dùng heuristic điều hướng mặc định.",
+            "Không tìm thấy SiteAdapter cho %s — sẽ dùng heuristic điều hướng mặc định.",
             parsed_domain,
-            PROFILES_FILE,
         )
 
     pool = DomainSessionPool()

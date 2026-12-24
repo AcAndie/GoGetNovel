@@ -9,7 +9,7 @@ from typing import Any
 from bs4 import BeautifulSoup, Tag
 
 from gogetnovel.html.formatter import MarkdownFormatter
-from gogetnovel.models import FormattingRules, ImageRef, SiteProfile
+from gogetnovel.models import FormattingRules, ImageRef
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +104,7 @@ def _score_density_element(el: Tag) -> tuple[float, int]:
 def extract_content(
     soup: BeautifulSoup,
     url: str,
-    profile: SiteProfile | dict[str, Any] | None = None,
+    profile: dict[str, Any] | Any | None = None,
     *,
     min_chars: int = _MIN_CONTENT_CHARS,
     source: str = "web",

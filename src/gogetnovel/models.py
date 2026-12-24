@@ -1,12 +1,13 @@
 """models.py — Mô hình dữ liệu cốt lõi cho GoGetNovel v3.
 
 Bao gồm:
-  - SiteProfile (Pydantic model, persist xuống site_profiles.json, profile_version=3).
+  - FormattingRules (Pydantic model, quy tắc định dạng trích xuất nội dung).
   - StoryState (Pydantic model, lưu trạng thái tiến độ cào của truyện).
   - PageClassification (Pydantic model, kết quả phân loại trang index/chapter).
   - RunConfig (Dataclass, cấu hình chạy transient, tự suy ra theo output mode).
   - CleanedChapter (Dataclass, hợp đồng dữ liệu giữa pipeline trích xuất và writer).
   - ImageRef (Dataclass, tham chiếu ảnh minh họa trong chương).
+  - ChapterRef, BookInfo, ChapterData (Dataclass, hợp đồng dữ liệu cho tầng Site Adapter).
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ if TYPE_CHECKING:
     from gogetnovel.settings import Settings
 
 
-# ── FormattingRules & SiteProfile (Pydantic) ──────────────────────────────────
+# ── FormattingRules (Pydantic) ────────────────────────────────────────────────
 
 class FormattingRules(BaseModel):
     """Quy tắc định dạng trích xuất nội dung cho từng site."""
@@ -37,46 +38,6 @@ class FormattingRules(BaseModel):
     system_box: dict[str, Any] = Field(default_factory=lambda: {"found": False, "selectors": []})
     hidden_text: dict[str, Any] = Field(default_factory=lambda: {"found": False, "selectors": []})
     author_note: dict[str, Any] = Field(default_factory=lambda: {"found": False, "selectors": []})
-
-
-class SiteProfile(BaseModel):
-    """Hồ sơ cấu trúc bóc tách của một trang web (persist vào site_profiles.json)."""
-
-    model_config = ConfigDict(extra="ignore")
-
-    domain: str
-    last_learned: str = Field(default_factory=lambda: datetime.now(UTC).isoformat())
-    confidence: float = 1.0
-    profile_version: int = 3
-
-    # Bộ chọn CSS chính
-    content_selector: str | None = None
-    next_selector: str | None = None
-    title_selector: str | None = None
-    remove_selectors: list[str] = Field(default_factory=list)
-
-    # Điều hướng & nhận diện chương
-    nav_type: str | None = "selector"  # rel_next | selector | anchor_text | slug_increment | fanfic | dropdown
-    chapter_url_pattern: str | None = None
-    requires_playwright: bool = False
-
-    # Định dạng & lọc từ khóa
-    formatting_rules: FormattingRules = Field(default_factory=FormattingRules)
-    ads_keywords_learned: list[str] = Field(default_factory=list)
-    learned_chapters: list[int] = Field(default_factory=list)
-    sample_urls: list[str] = Field(default_factory=list)
-
-    # Chính sách tải ảnh
-    download_images: bool = False
-    image_selector: str | None = None
-
-    # Thông tin kiểm chứng & ghi chú
-    uncertain_fields: list[str] = Field(default_factory=list)
-    notes: str | None = None
-
-    def is_usable(self, min_confidence: float = 0.3, min_version: int = 3) -> bool:
-        """Kiểm tra profile có đủ tin cậy và đúng phiên bản (v3) để dùng tiếp hay cần học lại."""
-        return self.profile_version >= min_version and self.confidence >= min_confidence
 
 
 # ── PageClassification (Pydantic) ─────────────────────────────────────────────
@@ -171,6 +132,44 @@ class CleanedChapter:
     source_url: str | None = None
     source_path: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+# ── Site Adapter Contracts (Dataclasses) ──────────────────────────────────────
+
+@dataclass
+class ChapterRef:
+    """Tham chiếu một chương trong mục lục (TOC) do SiteAdapter trả về."""
+
+    url: str
+    title: str = ""
+    index: int | None = None
+    volume: str | None = None
+
+
+@dataclass
+class BookInfo:
+    """Thông tin bộ truyện và danh sách chương (TOC) do SiteAdapter trích xuất."""
+
+    title: str
+    chapters: list[ChapterRef] = field(default_factory=list)
+    author: str | None = None
+    language: str | None = None
+    source_url: str | None = None
+    cover_url: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ChapterData:
+    """Kết quả bóc tách một chương từ SiteAdapter (đồng bộ hợp đồng với Core Engine)."""
+
+    title: str
+    body_markdown: str
+    url: str = ""
+    next_url: str | None = None
+    images: list[ImageRef] = field(default_factory=list)
+    is_index_page: bool = False
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 # ── RunConfig (Dataclass) ─────────────────────────────────────────────────────

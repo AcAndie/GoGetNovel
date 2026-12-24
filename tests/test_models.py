@@ -1,47 +1,32 @@
 from __future__ import annotations
 
 from gogetnovel.models import (
+    BookInfo,
+    ChapterData,
+    ChapterRef,
     CleanedChapter,
     FormattingRules,
     ImageRef,
     PageClassification,
     RunConfig,
-    SiteProfile,
     StoryState,
 )
 from gogetnovel.settings import Settings
 
 
-def test_site_profile_defaults_and_roundtrip() -> None:
-    """Kiểm tra SiteProfile giá trị mặc định, version 3 và roundtrip serialization."""
-    profile = SiteProfile(
-        domain="example.com",
-        content_selector="div.chapter",
-        title_selector="h1",
+def test_site_adapter_contracts() -> None:
+    """Kiểm tra ChapterRef, BookInfo và ChapterData cho tầng SiteAdapter."""
+    ch_ref = ChapterRef(url="https://example.com/ch1", title="Chapter 1", index=1)
+    book = BookInfo(title="Example Novel", chapters=[ch_ref], author="Alice", language="en")
+    ch_data = ChapterData(
+        title="Chapter 1",
+        body_markdown="Once upon a time.",
+        url="https://example.com/ch1",
+        next_url="https://example.com/ch2",
     )
-    assert profile.profile_version == 3
-    assert profile.domain == "example.com"
-    assert profile.is_usable() is True
-
-    dumped = profile.model_dump()
-    assert dumped["domain"] == "example.com"
-    assert dumped["profile_version"] == 3
-
-    reloaded = SiteProfile.model_validate(dumped)
-    assert reloaded.domain == profile.domain
-    assert reloaded.content_selector == profile.content_selector
-
-
-def test_site_profile_v2_not_usable() -> None:
-    """Profile v2 cũ phải có is_usable() == False để buộc học lại lên v3."""
-    legacy_v2 = SiteProfile.model_validate({
-        "domain": "legacy.com",
-        "confidence": 0.95,
-        "profile_version": 2,
-        "content_selector": "div.old",
-    })
-    assert legacy_v2.profile_version == 2
-    assert legacy_v2.is_usable() is False
+    assert book.chapters[0].index == 1
+    assert ch_data.next_url == "https://example.com/ch2"
+    assert ch_data.is_index_page is False
 
 
 def test_page_classification_roundtrip() -> None:

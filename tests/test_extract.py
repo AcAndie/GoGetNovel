@@ -15,7 +15,6 @@ from gogetnovel.extract import (
     process_page,
     validate_content,
 )
-from gogetnovel.models import SiteProfile
 
 # ── Content Extraction Tests ──────────────────────────────────────────────────
 
@@ -28,7 +27,7 @@ def test_extract_content_via_selector() -> None:
     </div>
     """
     soup = BeautifulSoup(html, "html.parser")
-    profile = SiteProfile(domain="example.com", content_selector="div.chap-body")
+    profile = {"domain": "example.com", "content_selector": "div.chap-body"}
 
     content, method, images, sel = extract_content(soup, "https://example.com/ch1", profile)
     assert content is not None
@@ -98,7 +97,7 @@ def test_extract_title_first_wins_priority() -> None:
     soup = BeautifulSoup(html, "html.parser")
 
     # 1. Profile selector wins (0.95)
-    profile = SiteProfile(domain="example.com", title_selector=".custom-title")
+    profile = {"domain": "example.com", "title_selector": ".custom-title"}
     title1, method1 = extract_title(soup, "https://example.com/ch1", profile)
     assert title1 == "Profile: Chapter 1: Real Title"
     assert "selector" in method1
@@ -127,7 +126,7 @@ def test_extract_title_forbidden_container_rejected() -> None:
     </div>
     """
     soup = BeautifulSoup(html, "html.parser")
-    profile = SiteProfile(domain="example.com", title_selector="select#chap-select")
+    profile = {"domain": "example.com", "title_selector": "select#chap-select"}
     title, method = extract_title(soup, "https://example.com/ch1", profile)
 
     assert title == "Real Chapter 1 Title"
@@ -145,7 +144,7 @@ def test_find_next_url_priority() -> None:
     </div>
     """
     soup = BeautifulSoup(html, "html.parser")
-    profile = SiteProfile(domain="example.com", next_selector=".btn-next")
+    profile = {"domain": "example.com", "next_selector": ".btn-next"}
 
     # rel="next" có độ ưu tiên cao nhất
     next_url, method = find_next_url(soup, "https://example.com/chapter-1", profile)
@@ -215,12 +214,13 @@ def test_process_page_full_flow() -> None:
       </body>
     </html>
     """
-    profile = SiteProfile(
-        domain="royalroad.com",
-        content_selector="div.entry-content",
-        title_selector="h1.chapter-title",
-        next_selector=None,
-    )
+    profile = {
+        "domain": "royalroad.com",
+        "content_selector": "div.entry-content",
+        "title_selector": "h1.chapter-title",
+        "next_selector": None,
+        "remove_selectors": [".author-note-portlet"],
+    }
 
     res: PageResult = process_page(html, "https://royalroad.com/fiction/1/ch/10", profile)
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from gogetnovel.models import PageClassification, SiteProfile
+from gogetnovel.models import PageClassification
 from gogetnovel.web.start import (
     ClassificationStore,
     build_story_id_regex,
@@ -55,11 +55,10 @@ def test_is_chapter_url_and_story_id_ok() -> None:
     assert is_chapter_url("https://example.com/novel/ch1") is True
     assert is_chapter_url("https://example.com/novel/about") is False
 
-    prof = SiteProfile(
-        domain="custom.com",
-        confidence=1.0,
-        chapter_url_pattern=r"/doc/\d+\.html",
-    )
+    prof = {
+        "domain": "custom.com",
+        "chapter_url_pattern": r"/doc/\d+\.html",
+    }
     assert is_chapter_url("https://custom.com/doc/42.html", prof) is True
     assert is_chapter_url("https://custom.com/index.html", prof) is False
 

@@ -21,7 +21,6 @@ docs/test_data/
 # Runtime data & probe cache (generated locally, never committed)
 data/*
 data/probe/
-data/learn_cache/
 !data/baselines/
 data/baselines/*
 !data/baselines/.gitkeep

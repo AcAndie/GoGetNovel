@@ -91,7 +91,7 @@ def test_newest_on_top_prepend_order(tmp_path: Path) -> None:
     pos_story2_new = content_after_session.index("Story 2")
     assert pos_session < pos_story2_new, "Session header phải nằm phía trên các story"
     # Tiêu đề tài liệu chính (nếu có) phải ở dòng đầu tiên
-    assert content_after_session.startswith("# Issue Log — Cào Text")
+    assert content_after_session.startswith("# Issue Log — GoGetNovel")
 
 
 def test_concurrent_issue_writing_is_thread_safe(tmp_path: Path) -> None:

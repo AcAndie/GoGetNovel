@@ -1,4 +1,4 @@
-"""Nén HTML thô thành DOM skeleton rút gọn phục vụ phân tích cấu trúc trang bằng AI."""
+"""Nén HTML thô thành DOM skeleton rút gọn phục vụ AI Skill phân tích cấu trúc trang."""
 from __future__ import annotations
 
 import logging
@@ -130,25 +130,7 @@ def compress_dom_to_skeleton(
     max_node_text: int = 80,
     repeat_threshold: int = 4,
 ) -> str:
-    """Nén mã HTML thành một DOM skeleton rút gọn tối đa token nhưng giữ nguyên cấu trúc DOM.
-
-    Các thao tác thực hiện:
-        1. Loại bỏ các thẻ rác: script, style, svg, noscript, canvas, iframe, comments...
-        2. Lọc bỏ các thuộc tính không cần thiết; chỉ giữ `id`, `class`, `rel`, `role`,
-           `aria-*`, `href` (của thẻ <a>), `value`/`selected` (của thẻ <option>).
-        3. Cắt ngắn chuỗi văn bản trong mỗi node xuống <= `max_node_text` ký tự.
-        4. Gộp các node con lặp lại liên tiếp (>= `repeat_threshold`) thành các mẫu đại diện.
-        5. Đảm bảo tổng độ dài chuỗi kết quả không vượt quá ngân sách `max_chars`.
-
-    Args:
-        html: Chuỗi HTML đầu vào cần nén.
-        max_chars: Ngân sách ký tự tối đa của skeleton đầu ra.
-        max_node_text: Độ dài ký tự tối đa cho văn bản của mỗi node đơn lẻ.
-        repeat_threshold: Số lượng node con lặp lại liên tiếp tối thiểu để kích hoạt gộp.
-
-    Returns:
-        Chuỗi HTML skeleton đã được nén gọn gàng.
-    """
+    """Nén mã HTML thành DOM skeleton rút gọn tối đa token nhưng giữ nguyên cấu trúc DOM."""
     if not html or not html.strip():
         return ""
 
@@ -201,17 +183,17 @@ def compress_dom_to_skeleton(
             cleaned = cleaned[:max_node_text].rstrip() + "..."
         text_node.replace_with(cleaned)
 
-    # 4. Lọc và chuẩn hóa thuộc tính của từng tag (xóa cả class obfuscated trước khi gộp thẻ lặp)
+    # 4. Lọc và chuẩn hóa thuộc tính của từng tag
     for tag in soup.find_all(True):
         _filter_tag_attributes(tag)
 
-    # Dọn dẹp các thẻ inline rỗng (ví dụ <i class="icon"></i> không chứa chữ hay thẻ con)
+    # Dọn dẹp các thẻ inline rỗng không mang id
     for tag in reversed(list(soup.find_all(True))):
         if tag.name in _EMPTY_INLINE_TAGS and not tag.get_text(strip=True) and not tag.find(True):
             if not tag.get("id"):
                 tag.decompose()
 
-    # 5. Gộp các node con lặp lại liên tiếp (ví dụ 100 đoạn <p> hay 500 mục <li>)
+    # 5. Gộp các node con lặp lại liên tiếp
     _collapse_repeating_children(soup, repeat_threshold=repeat_threshold)
 
     # 6. Render kết quả và áp dụng trần max_chars (giữ cả phần đầu và phần cuối trang)
@@ -241,3 +223,6 @@ def compress_dom_to_skeleton(
             cleaned_output = f"{head_part}{marker}{tail_part}"
 
     return cleaned_output
+
+
+__all__ = ["compress_dom_to_skeleton"]

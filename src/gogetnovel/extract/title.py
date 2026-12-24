@@ -9,8 +9,6 @@ from urllib.parse import unquote, urlparse
 
 from bs4 import BeautifulSoup
 
-from gogetnovel.models import SiteProfile
-
 logger = logging.getLogger(__name__)
 
 _MIN_TITLE_LEN: int = 3
@@ -167,7 +165,7 @@ def title_from_url(url: str) -> str | None:
 def extract_title(
     soup: BeautifulSoup,
     url: str,
-    profile: SiteProfile | dict[str, Any] | None = None,
+    profile: dict[str, Any] | Any | None = None,
 ) -> tuple[str | None, str]:
     """Trích xuất tiêu đề chương theo chiến lược first-wins có thứ tự ưu tiên:
 
