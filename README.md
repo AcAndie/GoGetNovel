@@ -1,70 +1,215 @@
-# GoGetNovel — Hybrid AI-Skill + SiteAdapter Web Novel Scraper
+# GoGetNovel
 
-> **GoGetNovel v3.0.0** kết hợp **AI Skill** (thăm dò an toàn, viết/sửa `SiteAdapter` trong `src/gogetnovel/sites/`, soi preview Markdown ngay trong IDE/CLI AI của bạn) với **chương trình Python thuần** (cào hàng nghìn chương tự động theo TOC-first hoặc Next-link, né Cloudflare/Playwright, lọc rác, resume an toàn, **0 cần API key / 0 tốn token lúc cào**).
+English | [Tiếng Việt](README.vi.md)
 
-**Version**: v3.0.0
-**Platform**: Windows 10/11 (chính), Linux/macOS (hỗ trợ)
-**Runtime**: Python 3.11+
+[![CI](https://github.com/AcAndie/C-o-text/actions/workflows/ci.yml/badge.svg)](https://github.com/AcAndie/C-o-text/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Version 3.0.0](https://img.shields.io/badge/version-3.0.0-blue.svg)](docs/CHANGELOG.md)
+
+**Hybrid AI-Skill + Zero-API-Key Web Novel Scraper.**  
+Teach GoGetNovel a new site once using your IDE/CLI coding agent, then scrape thousands of chapters with pure Python — **no LLM API keys, no runtime token burn**.
 
 ---
 
-## Quy trình hoạt động 2 giai đoạn
+## Why GoGetNovel?
 
-### 1. Học & kiểm chứng site mới qua Skill (1 lần cho mỗi domain)
-Mở AI (Antigravity, Claude Code, Codex…) có gắn skill `.agents/skills/gogetnovel/` và gửi URL truyện:
-1. `gogetnovel sites --json` — Kiểm tra domain đã có `SiteAdapter` hay chưa.
-2. `gogetnovel probe "<url>" --json` — Thăm dò theo **Anti-Ban Protocol** (Cache-First `0` request nếu đã cache, Curl-Before-Playwright tuần tự, delay 3–6s+, Fail-Fast khi bị chặn), xuất `summary.json`, `*_skeleton.html` và `network_xhr.json` (nếu bật `--capture-xhr`) tại `data/probe/<domain>/`.
-3. Agent đọc dữ liệu probe → viết `src/gogetnovel/sites/<domain>.py` (`DeclarativeAdapter` ~20 dòng hoặc `SiteAdapter` cho site phức tạp).
-4. `gogetnovel verify <domain> --json` — Kiểm chứng **100% offline** bộ hợp đồng `C1`–`C5` và xuất Markdown mẫu vào `data/probe/<domain>/preview/` để Agent đọc kiểm tra trực tiếp.
-5. `gogetnovel verify <domain> --live --chapters 2 --json` — Kiểm chứng thực tế 1 lần duy nhất sau khi bản offline đã sạch (kèm `--freeze` nếu muốn lưu fixture offline vào `tests/fixtures_local/sites/<domain>/`).
+Traditional scrapers either ship brittle hardcoded selectors or embed LLM API calls inside every scrape loop (slow, expensive, fragile). **GoGetNovel v3** splits learning from execution:
 
-### 2. Cào tự động hoàn toàn (0 AI, 0 API key)
+- **Zero API keys in runtime:** Your IDE/CLI AI agent (Antigravity, Claude Code, Codex, Cursor…) reads compact probe artifacts via `.agents/skills/gogetnovel/SKILL.md` to author a small `SiteAdapter` once. Bulk scraping runs 100% locally in Python.
+- **Anti-Ban Safe-Probe:** Cache-first (`0` requests on cache hit), sequential `curl_cffi`-before-Playwright fallback, per-domain jitter delays, and fail-fast handling on `403`, `429`, Cloudflare challenges, or CAPTCHA gates.
+- **Offline Contract Verification (`C1`–`C5`):** Iterate on adapters completely offline against cached probe snapshots and inspect rendered Markdown previews before doing a single live check.
+- **Watermark & Ad Cleaning:** Parses inline `<style>` rules to strip CSS-hidden watermarks (`display:none`, `visibility:hidden`, `opacity:0`, `font-size:0`, `speak:never`) plus dynamic frequency-based ad filtering without deleting legitimate dialogue.
+- **Resilient Bulk Scraping:** Atomic progress tracking (`progress/`), safe `Ctrl+C` resume on Windows/Unix, Story-ID / Index-page / duplicate-fingerprint guards, and automatic `0000_Index.md` healing.
+- **3 Ready-to-Use Output Modes:** Obsidian Markdown (with frontmatter, nav links, local images), clean translation text, or raw plain text.
+
+---
+
+## Two-Stage Architecture
+
+```mermaid
+flowchart LR
+  subgraph S1["Stage 1: Learn New Site Once (AI Skill)"]
+    A["New Novel URL"] --> B["gogetnovel probe (Cache-First, Anti-Ban)"]
+    B --> C["Compact Skeleton + summary.json + XHR"]
+    C --> D["AI Agent writes SiteAdapter (~20-30 lines)"]
+    D --> E["gogetnovel verify (Offline C1-C5 + Preview)"]
+  end
+
+  subgraph S2["Stage 2: Automated Scraping (0 AI / 0 API Key)"]
+    E --> F["src/gogetnovel/sites/*.py"]
+    F --> G["gogetnovel run (TOC-first / Next-link)"]
+    G --> H["CSS Filter + AdsFilter + Resume Guards"]
+    H --> I["Obsidian / Translate / Raw Output"]
+  end
+```
+
+---
+
+## Built-in Site Adapters
+
+| Domain | Language | TOC Support | Fetch Strategy |
+|---|---|---|---|
+| `royalroad.com` | `en` | Yes | `curl_cffi` + Playwright fallback |
+| `webnovel.com`, `m.webnovel.com` | `en` | Yes | `curl_cffi` + Playwright fallback |
+| `wuxiaworld.com` | `en` | Next-link | `curl_cffi` + Playwright fallback |
+| `novelfull.net` | `en` | Yes | `curl_cffi` + Playwright fallback |
+| `novelfire.net` | `en` | Yes | `curl_cffi` + Playwright fallback |
+| `fanfiction.net`, `m.fanfiction.net` | `en` | Yes | `curl_cffi` + Playwright fallback |
+| `ln.hako.vn`, `docln.net`, `docln.sbs` | `vi` | Yes | Playwright required |
+
+List registered adapters at any time with:
+
 ```bash
-# Cào theo Vault/_Scraper/links.md (mặc định trong config.toml)
-python main.py
-# Hoặc:
+gogetnovel sites
+```
+
+---
+
+## Quick Start
+
+### 1. Install
+
+```bash
+python -m pip install -e ".[dev]"
+# or with uv:
+# uv pip install -e ".[dev]"
+
+python -m playwright install chromium
+```
+
+Copy the example configuration (gitignored):
+
+```bash
+# Windows (PowerShell / CMD)
+copy config.toml.example config.toml
+
+# Linux / macOS
+cp config.toml.example config.toml
+```
+
+### 2. Scrape
+
+```bash
+# Scrape all active URLs from Vault/_Scraper/links.md
 gogetnovel run
+# (or simply: python main.py)
 
-# Cào 1 URL đơn lẻ với chế độ translate và khoảng chương TOC-first
-gogetnovel run "https://example.com/story" --from 1 --to 50 --output-mode translate
+# Scrape a single novel with TOC range and translation format
+gogetnovel run "https://www.royalroad.com/fiction/55418/rock-falls-everyone-dies" \
+  --from 1 --to 50 --output-mode translate
 
-# Xem danh sách SiteAdapter đã đăng ký / trạng thái tiến độ hiện tại
+# Check registered adapters or current progress / recent issues
 gogetnovel sites
 gogetnovel status
 ```
 
-Nếu gặp domain chưa có `SiteAdapter`, chương trình bỏ qua an toàn (`AdapterMissingError`) và báo đúng lệnh `gogetnovel probe <url>` để bạn gọi Skill thêm adapter trước.
+Press `Ctrl+C` at any time — progress is saved atomically under `progress/` and resumes automatically on the next run. If a URL belongs to an unsupported domain, GoGetNovel skips it safely and prints the exact `gogetnovel probe <url>` command to run.
 
 ---
 
-## Cài đặt nhanh
+## Output Modes & Sample Output
 
-```bash
-python -m pip install -e .[dev]
-python -m playwright install chromium
-copy config.toml.example config.toml
+| Mode | Filename | Format | Images |
+|---|---|---|---|
+| `obsidian` *(default)* | `0042_Chapter_Title.md` | Markdown + YAML frontmatter + `0000_Index.md` + nav footer | Downloaded to `images/` |
+| `translate` | `0042.txt` | Plain text, title on line 1, one paragraph per line | `[IMAGE: alt]` |
+| `raw` | `0042.txt` | Plain text only, no formatting | Removed |
+
+Example Obsidian output structure:
+
+```text
+Vault/Novels/Rock_Falls_Everyone_Dies/
+├── 0000_Index.md
+├── 0001_Chapter_1_A_Rolling_Stone.md
+├── 0002_Chapter_2.md
+└── images/
+```
+
+Sample chapter frontmatter:
+
+```yaml
+---
+title: "Chapter 1: A Rolling Stone"
+chapter_index: 1
+source_url: "https://www.royalroad.com/fiction/..."
+story_name: "Rock Falls, Everyone Dies"
+author: "Author Name"
+language: en
+---
 ```
 
 ---
 
-## 3 Output Modes (`--output-mode`)
+## Adding a New Site (AI Skill Workflow)
 
-| Mode | Filename | Format | Image |
-|---|---|---|---|
-| `obsidian` (mặc định) | `0042_Ten_Chuong.md` | Markdown + YAML frontmatter + `0000_Index.md` + thanh điều hướng | Tải về `images/` |
-| `translate` | `0042.txt` | Plain text, tiêu đề dòng 1, mỗi đoạn một dòng | `[IMAGE: alt]` |
-| `raw` | `0042.txt` | Text thuần túy, không định dạng | Xóa hoàn toàn |
+Point your AI coding agent at `.agents/skills/gogetnovel/SKILL.md` and follow the 4-step loop:
+
+1. `gogetnovel probe "<url>" --json` — safely capture `summary.json`, compressed `*_skeleton.html`, and optional `network_xhr.json` under `data/probe/<domain>/`.
+2. Create `src/gogetnovel/sites/<domain>.py` using `DeclarativeAdapter` (or subclass `SiteAdapter` for API/paginated sites).
+3. `gogetnovel verify <domain> --json` — run contract checks `C1`–`C5` **100% offline** and inspect `data/probe/<domain>/preview/*.md`.
+4. `gogetnovel verify <domain> --live --chapters 2 --json` — run a single live check (add `--freeze` to save local test fixtures).
+
+A standard HTML site adapter looks like this (`src/gogetnovel/sites/royalroad.com.py`):
+
+```python
+from __future__ import annotations
+
+from gogetnovel.sites.base import DeclarativeAdapter
+
+
+class RoyalRoadAdapter(DeclarativeAdapter):
+    domains = ("royalroad.com",)
+    language = "en"
+    chapter_url_pattern = r"/fiction/\d+/[^/]+/chapter/\d+"
+    allow_slug_increment = False
+
+    toc_title_selector = ".fic-title h1"
+    toc_author_selector = ".fic-title h4 a"
+    toc_cover_selector = ".cover-art-container img"
+    toc_chapter_selector = "table#chapters tbody tr.chapter-row td:first-child a"
+
+    content_selector = "div.chapter-inner.chapter-content"
+    title_selector = ".fic-header h1"
+    next_selector = "div.nav-buttons a.btn-primary:-soup-contains('Next')"
+    remove_selectors = (".author-note-portlet", ".portlet.blog-post", ".nav-buttons")
+```
 
 ---
 
 ## CLI Reference
 
-| Lệnh | Mô tả |
+| Command | Description |
 |---|---|
-| `gogetnovel probe <url>` | Thăm dò an toàn (`--kind {auto,toc,chapter}`, `--chapters N`, `--refresh`, `--playwright`, `--capture-xhr`, `--json`) |
-| `gogetnovel verify <target>` | Kiểm chứng `SiteAdapter` `C1`–`C5` & render preview (`--chapters N`, `--live`, `--freeze`, `--min-chars N`, `--json`) |
-| `gogetnovel run [input]` | Cào tự động từ `links.md` hoặc 1 URL (`--output-mode`, `--output-dir`, `--from N`, `--to N`, `--max-chapters N`, `--max-pw-instances N`, `--per-host-concurrency N`) |
-| `gogetnovel sites` | Liệt kê các `SiteAdapter` đã đăng ký trong `src/gogetnovel/sites/` (`--json`) |
-| `gogetnovel status` | Báo cáo nhanh `SiteAdapter`, tiến độ `progress/` và `issues.md` (`--json`) |
+| `gogetnovel probe <url>` | Safe probe (`--kind {auto,toc,chapter}`, `--chapters N`, `--refresh`, `--playwright`, `--capture-xhr`, `--json`) |
+| `gogetnovel verify <target>` | Verify `SiteAdapter` contracts `C1`–`C5` & render previews (`--chapters N`, `--live`, `--freeze`, `--min-chars N`, `--json`) |
+| `gogetnovel run [input]` | Bulk scrape from `links.md` or a single URL (`--output-mode`, `--output-dir`, `--from N`, `--to N`, `--max-chapters N`, `--max-pw-instances N`, `--per-host-concurrency N`) |
+| `gogetnovel sites` | List registered `SiteAdapter` modules (`--json`) |
+| `gogetnovel status` | Summarize adapters, `progress/` state, and recent `issues.md` entries (`--json`) |
 
-Chi tiết kiến trúc & quy tắc phát triển: xem [AGENTS.md](AGENTS.md).
+---
+
+## Development & Tests
+
+All tests run 100% offline:
+
+```bash
+python -m pytest -q
+python -m ruff check src tests tools
+```
+
+Documentation:
+- Manual + AI workflow guide (Vietnamese): [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+- Architecture & contributor rules (Vietnamese): [AGENTS.md](AGENTS.md)
+- AI Skill runbook: [.agents/skills/gogetnovel/SKILL.md](.agents/skills/gogetnovel/SKILL.md)
+- Changelog: [docs/CHANGELOG.md](docs/CHANGELOG.md)
+
+---
+
+## Disclaimer
+
+This tool is intended strictly for **personal reading, archiving, and educational use**. Please respect each website's Terms of Service, copyright laws, and rate limits. Do not use GoGetNovel to bypass paywalls, solve/circumvent CAPTCHAs, or redistribute copyrighted content.
+
+## License
+
+Released under the [MIT License](LICENSE) — Copyright (c) 2026 **AcAndie**.
