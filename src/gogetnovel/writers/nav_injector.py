@@ -51,6 +51,7 @@ _FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n", re.DOTALL)
 _YAML_LINE_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.*)$")
 
 INDEX_FILENAME = "0000_Index.md"
+LIBRARY_FILENAME = "0000_Library.md"
 
 
 def _list_chapter_files(output_dir: str | Path, extension: str = ".md") -> list[Path]:
@@ -363,4 +364,114 @@ async def heal_missing_indexes(output_root: str | Path) -> int:
     return healed
 
 
-__all__ = ["INDEX_FILENAME", "heal_missing_indexes", "inject_nav_and_index", "inject_nav_links"]
+def _escape_md_table_cell(text: str) -> str:
+    return (text or "").replace("|", r"\|").replace("\n", " ").strip()
+
+
+def build_library_index(vault_root: str | Path) -> tuple[int, bool]:
+    """Tạo/cập nhật trang tổng hợp `0000_Library.md` cho toàn bộ thư mục truyện trong Obsidian Vault.
+
+    Trả về (số_truyện, file_có_thay_đổi). Idempotent.
+    """
+    root = Path(vault_root)
+    if not root.is_dir():
+        return 0, False
+
+    rows: list[dict[str, Any]] = []
+    for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        idx_file = entry / INDEX_FILENAME
+        ch_files = _list_chapter_files(entry, ".md")
+        if not idx_file.is_file() and not ch_files:
+            continue
+
+        meta = _read_frontmatter(idx_file) if idx_file.is_file() else {}
+        if not meta and ch_files:
+            meta = _read_frontmatter(ch_files[0])
+
+        title = meta.get("title") or meta.get("story_name") or entry.name.replace("_", " ")
+        author = meta.get("author") or "—"
+        language = meta.get("language") or "—"
+        status = meta.get("status") or "—"
+        source = meta.get("source") or "—"
+        if source == "—" and meta.get("source_url"):
+            try:
+                source = urlparse(meta["source_url"]).netloc or "—"
+            except Exception:
+                source = "—"
+        updated = meta.get("updated") or ""
+        chapters_count = len(ch_files)
+        if chapters_count == 0 and meta.get("chapters", "").isdigit():
+            chapters_count = int(meta["chapters"])
+
+        link_target = f"{entry.name}/{INDEX_FILENAME}" if idx_file.is_file() else f"{entry.name}/{ch_files[0].name}"
+        rows.append({
+            "title": title,
+            "link_target": link_target,
+            "author": author,
+            "language": language,
+            "chapters": chapters_count,
+            "status": status,
+            "source": source,
+            "updated": updated or "—",
+        })
+
+    if not rows:
+        return 0, False
+
+    today = datetime.now().strftime("%Y-%m-%d")
+    total_chapters = sum(int(r["chapters"]) for r in rows)
+
+    parts: list[str] = [
+        "---",
+        f'title: {_yaml_scalar("Novel Library")}',
+        "type: novel-library",
+        f"novels: {len(rows)}",
+        f"total_chapters: {total_chapters}",
+        f"updated: {today}",
+        "---",
+        "",
+        "# Novel Library",
+        "",
+        "> [!info] Library Summary",
+        f"> - **Novels**: {len(rows)}",
+        f"> - **Total chapters**: {total_chapters}",
+        f"> - **Last updated**: {today}",
+        "",
+        "| # | Novel | Author | Lang | Chapters | Status | Source | Updated |",
+        "|---:|---|---|---|---:|---|---|---|",
+    ]
+
+    for i, r in enumerate(rows, start=1):
+        novel_link = _md_link(_escape_md_table_cell(r["title"]), r["link_target"])
+        parts.append(
+            f"| {i} | {novel_link} | {_escape_md_table_cell(r['author'])} | "
+            f"{_escape_md_table_cell(r['language'])} | {r['chapters']} | "
+            f"{_escape_md_table_cell(r['status'])} | {_escape_md_table_cell(r['source'])} | "
+            f"{_escape_md_table_cell(r['updated'])} |"
+        )
+
+    parts.append("")
+    content = "\n".join(parts)
+
+    lib_path = root / LIBRARY_FILENAME
+    try:
+        existing = lib_path.read_text(encoding="utf-8") if lib_path.exists() else ""
+        if existing == content:
+            return len(rows), False
+        atomic_write_text(lib_path, content)
+        return len(rows), True
+    except OSError as e:
+        logger.warning("[Library] Ghi %s thất bại: %s", lib_path, e)
+        return len(rows), False
+
+
+__all__ = [
+    "INDEX_FILENAME",
+    "LIBRARY_FILENAME",
+    "build_library_index",
+    "heal_missing_indexes",
+    "inject_nav_and_index",
+    "inject_nav_links",
+]

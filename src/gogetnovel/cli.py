@@ -28,11 +28,12 @@ from gogetnovel.net.http import DomainSessionPool
 from gogetnovel.probe import probe_site, verify_adapter, verify_all_adapters
 from gogetnovel.settings import Settings, apply_cli_overrides, get_settings
 from gogetnovel.sites.registry import AdapterMissingError, list_adapters
-from gogetnovel.storage import ProgressStore
+from gogetnovel.storage import ProgressStore, resolve_story_output_dir
 from gogetnovel.web.manage import (
     check_for_updates,
     repair_story,
     reset_stories,
+    resolve_tracked_targets,
     update_tracked_stories,
 )
 from gogetnovel.web.runner import (
@@ -42,11 +43,29 @@ from gogetnovel.web.runner import (
     run_web_tasks,
     silence_windows_transport_errors,
 )
-from gogetnovel.writers.nav_injector import heal_missing_indexes
+from gogetnovel.writers.exporter import convert_story, export_epub, export_txt
+from gogetnovel.writers.nav_injector import (
+    LIBRARY_FILENAME,
+    build_library_index,
+    heal_missing_indexes,
+)
 
 logger = logging.getLogger("gogetnovel.cli")
 
-_SUBCOMMANDS = frozenset({"probe", "verify", "run", "update", "check", "repair", "reset", "sites", "status"})
+_SUBCOMMANDS = frozenset({
+    "probe",
+    "verify",
+    "run",
+    "update",
+    "check",
+    "repair",
+    "reset",
+    "convert",
+    "export",
+    "library",
+    "sites",
+    "status",
+})
 
 
 def normalize_argv(argv: Sequence[str] | None = None) -> list[str]:
@@ -341,6 +360,97 @@ def build_parser() -> argparse.ArgumentParser:
         help="Xóa kèm thư mục chương đã tải trên đĩa (mặc định giữ lại file truyện).",
     )
     p_reset.add_argument(
+        "--json",
+        action="store_true",
+        help="Xuất báo cáo dạng JSON sạch ra stdout.",
+    )
+
+    # ── convert ───────────────────────────────────────────────────────────────
+    p_convert = subparsers.add_parser(
+        "convert",
+        help="Chuyển đổi offline thư mục truyện Obsidian (.md) sang chế độ translate hoặc raw (0 request mạng).",
+    )
+    p_convert.add_argument(
+        "target",
+        help="Đường dẫn thư mục truyện trên đĩa hoặc số thứ tự/tên truyện/story_key/URL trong progress/.",
+    )
+    p_convert.add_argument(
+        "--to",
+        dest="target_mode",
+        choices=["translate", "raw"],
+        required=True,
+        help="Định dạng đầu ra đích: translate hoặc raw.",
+    )
+    p_convert.add_argument(
+        "--output-dir",
+        dest="convert_output_dir",
+        default=None,
+        help="Thư mục đích (mặc định: <thư_mục_gốc>_<mode>).",
+    )
+    p_convert.add_argument(
+        "--json",
+        action="store_true",
+        help="Xuất báo cáo dạng JSON sạch ra stdout.",
+    )
+
+    # ── export ────────────────────────────────────────────────────────────────
+    p_export = subparsers.add_parser(
+        "export",
+        help="Đóng gói offline thư mục truyện thành EPUB3 hoặc gộp/chia nhỏ file .txt.",
+    )
+    p_export.add_argument(
+        "target",
+        help="Đường dẫn thư mục truyện trên đĩa hoặc số thứ tự/tên truyện/story_key/URL trong progress/.",
+    )
+    p_export.add_argument(
+        "--format",
+        dest="export_format",
+        choices=["epub", "txt"],
+        default="epub",
+        help="Định dạng xuất: epub (mặc định) hoặc txt.",
+    )
+    p_export.add_argument(
+        "-o",
+        "--output",
+        dest="output_path",
+        default=None,
+        help="Đường dẫn file hoặc thư mục đầu ra.",
+    )
+    p_export.add_argument(
+        "--chunk",
+        type=int,
+        default=None,
+        metavar="N",
+        help="(Chỉ dùng với --format txt) Chia mỗi file N chương.",
+    )
+    p_export.add_argument(
+        "--by-volume",
+        action="store_true",
+        help="(Chỉ dùng với --format txt) Chia thành từng file theo Volume.",
+    )
+    p_export.add_argument(
+        "--strip-images",
+        action="store_true",
+        help="(Chỉ dùng với --format txt) Xóa hẳn ảnh thay vì giữ placeholder [IMAGE: alt].",
+    )
+    p_export.add_argument(
+        "--json",
+        action="store_true",
+        help="Xuất báo cáo dạng JSON sạch ra stdout.",
+    )
+
+    # ── library ───────────────────────────────────────────────────────────────
+    p_library = subparsers.add_parser(
+        "library",
+        help="Tạo hoặc cập nhật trang tổng hợp 0000_Library.md cho thư mục Obsidian Vault.",
+    )
+    p_library.add_argument(
+        "dir",
+        nargs="?",
+        default=None,
+        help="Thư mục gốc chứa các bộ truyện (mặc định theo output_dir trong config.toml).",
+    )
+    p_library.add_argument(
         "--json",
         action="store_true",
         help="Xuất báo cáo dạng JSON sạch ra stdout.",
@@ -727,6 +837,12 @@ async def _handle_run(args: argparse.Namespace, settings: Settings) -> int:
         print(f"✔ Tổng kết: {total_chapters_done} chương hoàn thành trong {elapsed}", flush=True)
     print(f"{'─' * 60}\n", flush=True)
 
+    if run_config.output_mode == "obsidian" and run_config.output_dir and total_chapters_done > 0:
+        try:
+            await asyncio.to_thread(build_library_index, run_config.output_dir)
+        except Exception as e:
+            logger.debug("[Library] Tự động cập nhật %s gặp lỗi: %s", LIBRARY_FILENAME, e)
+
     return 0 if failed_count == 0 else 1
 
 
@@ -822,6 +938,15 @@ async def _handle_update(args: argparse.Namespace, settings: Settings) -> int:
 
     if check_only:
         return 0 if report.get("status") == "ok" else 1
+    if (
+        report.get("total_added_chapters", 0) > 0
+        and settings.output.mode == "obsidian"
+        and settings.paths.output_dir
+    ):
+        try:
+            await asyncio.to_thread(build_library_index, settings.paths.output_dir)
+        except Exception as e:
+            logger.debug("[Library] Tự động cập nhật %s gặp lỗi: %s", LIBRARY_FILENAME, e)
     return 0 if report.get("failed_count", 0) == 0 and report.get("status") in ("ok", "empty") else 1
 
 
@@ -932,6 +1057,153 @@ async def _handle_reset(args: argparse.Namespace, settings: Settings) -> int:
     return 0 if report.get("status") == "ok" else 1
 
 
+async def _resolve_story_dir_for_offline_cmd(
+    target: str,
+    settings: Settings,
+) -> tuple[Path | None, dict[str, Any] | None]:
+    """Giải mã target thành thư mục truyện cục bộ (đường dẫn trực tiếp hoặc truy vấn trong progress/)."""
+    direct = Path(target)
+    if direct.is_dir():
+        return direct, None
+
+    progress_store = ProgressStore(settings.paths.progress_dir)
+    matches, err = await resolve_tracked_targets(progress_store, target, allow_all=False)
+    if err == "not_found":
+        return None, {
+            "status": "not_found",
+            "message": f"Không tìm thấy thư mục hoặc truyện khớp với {target!r}.",
+        }
+    if err == "ambiguous":
+        return None, {
+            "status": "ambiguous",
+            "message": f"Truy vấn {target!r} khớp {len(matches)} truyện — hãy chỉ định rõ hơn.",
+            "candidates": [
+                {"story_key": s.story_key, "story_title": s.story_name_clean or s.story_title or s.story_key}
+                for s in matches
+            ],
+        }
+    out_dir = resolve_story_output_dir(matches[0], settings.paths.output_dir)
+    if not out_dir.is_dir():
+        return None, {
+            "status": "missing_output",
+            "message": f"Không tìm thấy thư mục truyện trên đĩa: {out_dir}",
+        }
+    return out_dir, None
+
+
+async def _handle_convert(args: argparse.Namespace, settings: Settings) -> int:
+    src_dir, err_payload = await _resolve_story_dir_for_offline_cmd(args.target, settings)
+    if err_payload is not None or src_dir is None:
+        if args.json:
+            _print_json(err_payload)
+        else:
+            print(f"⚠️  {(err_payload or {}).get('message', 'Không tìm thấy nguồn.')}", flush=True)
+        return 1
+
+    out_override = getattr(args, "convert_output_dir", None)
+    report = await convert_story(
+        src_dir,
+        target_mode=args.target_mode,
+        output_dir=out_override,
+    )
+    if args.json:
+        _print_json(report)
+    else:
+        if report.get("status") != "ok":
+            print(f"⚠️  {report.get('message')}", flush=True)
+            return 1
+        print(
+            f"✔ Đã chuyển đổi {report['chapters_converted']} chương ({report['story_title']}) "
+            f"sang chế độ {report['target_mode']} -> {report['output_dir']}",
+            flush=True,
+        )
+    return 0 if report.get("status") == "ok" else 1
+
+
+async def _handle_export(args: argparse.Namespace, settings: Settings) -> int:
+    if args.chunk is not None and args.chunk < 1:
+        print("[ERR] --chunk phải là số nguyên >= 1.", flush=True)
+        return 1
+    if args.chunk is not None and args.by_volume:
+        print("[ERR] Không dùng đồng thời --chunk và --by-volume.", flush=True)
+        return 1
+
+    src_dir, err_payload = await _resolve_story_dir_for_offline_cmd(args.target, settings)
+    if err_payload is not None or src_dir is None:
+        if args.json:
+            _print_json(err_payload)
+        else:
+            print(f"⚠️  {(err_payload or {}).get('message', 'Không tìm thấy nguồn.')}", flush=True)
+        return 1
+
+    if args.export_format == "epub":
+        report = await asyncio.to_thread(
+            export_epub,
+            src_dir,
+            output_path=args.output_path,
+        )
+    else:
+        report = await asyncio.to_thread(
+            export_txt,
+            src_dir,
+            output_path=args.output_path,
+            chunk_size=args.chunk,
+            by_volume=bool(args.by_volume),
+            strip_images=bool(args.strip_images),
+        )
+
+    if args.json:
+        _print_json(report)
+    else:
+        if report.get("status") != "ok":
+            print(f"⚠️  {report.get('message')}", flush=True)
+            return 1
+        if args.export_format == "epub":
+            print(
+                f"📘 Đã xuất EPUB3 ({report['chapters_exported']} chương, "
+                f"{report['images_embedded']} ảnh) -> {report['output_file']}",
+                flush=True,
+            )
+        else:
+            files = report.get("files") or []
+            print(
+                f"📄 Đã xuất {len(files)} file TXT ({report['chapters_exported']} chương): "
+                f"{files[0] if len(files) == 1 else str(Path(files[0]).parent)}",
+                flush=True,
+            )
+    return 0 if report.get("status") == "ok" else 1
+
+
+async def _handle_library(args: argparse.Namespace, settings: Settings) -> int:
+    target_dir = Path(args.dir or settings.paths.output_dir)
+    if not target_dir.is_dir():
+        payload = {"status": "not_found", "message": f"Không tìm thấy thư mục: {target_dir}"}
+        if args.json:
+            _print_json(payload)
+        else:
+            print(f"⚠️  {payload['message']}", flush=True)
+        return 1
+
+    novels_count, updated = await asyncio.to_thread(build_library_index, target_dir)
+    lib_path = target_dir / LIBRARY_FILENAME
+    payload = {
+        "status": "ok" if novels_count > 0 else "empty",
+        "directory": str(target_dir),
+        "library_file": str(lib_path),
+        "novels_count": novels_count,
+        "updated": updated,
+    }
+    if args.json:
+        _print_json(payload)
+    else:
+        if novels_count == 0:
+            print(f"Chưa tìm thấy bộ truyện nào trong {target_dir}.", flush=True)
+        else:
+            state_txt = "đã cập nhật" if updated else "đã mới nhất"
+            print(f"📚 {LIBRARY_FILENAME} ({novels_count} bộ truyện, {state_txt}) -> {lib_path}", flush=True)
+    return 0
+
+
 async def async_main(argv: Sequence[str] | None = None) -> int:
     """Hàm bất đồng bộ chính của CLI."""
     parser = build_parser()
@@ -958,6 +1230,12 @@ async def async_main(argv: Sequence[str] | None = None) -> int:
         return await _handle_repair(args, settings)
     if cmd == "reset":
         return await _handle_reset(args, settings)
+    if cmd == "convert":
+        return await _handle_convert(args, settings)
+    if cmd == "export":
+        return await _handle_export(args, settings)
+    if cmd == "library":
+        return await _handle_library(args, settings)
     if cmd == "sites":
         return await _handle_sites(args)
     if cmd == "status":

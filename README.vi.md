@@ -187,6 +187,9 @@ class RoyalRoadAdapter(DeclarativeAdapter):
 | `gogetnovel update [target]` | Kiểm tra (`--check` / `gogetnovel check`) hoặc kéo chương mới cho các truyện đang theo dõi trong `progress/` (`--json`) |
 | `gogetnovel repair <target>` | Tải bù ảnh lỗi (`--images`), phát hiện/cào bù chương khuyết (`--missing`) và chạy lại `AdsFilter` offline (`--reclean`, `--dry-run`, `--json`) |
 | `gogetnovel reset [target]` | Xóa tiến độ của 1 truyện (hoặc `--all`; tùy chọn `--delete-output`, `--json`) |
+| `gogetnovel convert <target>` | Chuyển đổi offline thư mục truyện Obsidian sang `translate` hoặc `raw` (`--to {translate,raw}`, `--output-dir`, `--json`) |
+| `gogetnovel export <target>` | Đóng gói offline thành EPUB3 hoặc gộp/chia file TXT (`--format {epub,txt}`, `-o`, `--chunk N`, `--by-volume`, `--strip-images`, `--json`) |
+| `gogetnovel library [dir]` | Tạo hoặc cập nhật trang tổng hợp `0000_Library.md` cho thư mục truyện Obsidian (`--json`) |
 | `gogetnovel sites` | Liệt kê các `SiteAdapter` đã đăng ký (`--json`) |
 | `gogetnovel status` | Tóm tắt adapter, tiến độ `progress/` và các dòng lỗi gần nhất trong `issues.md` (`--json`) |
 

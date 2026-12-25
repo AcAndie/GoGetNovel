@@ -187,6 +187,9 @@ class RoyalRoadAdapter(DeclarativeAdapter):
 | `gogetnovel update [target]` | Check (`--check` / `gogetnovel check`) or pull new chapters for tracked stories in `progress/` (`--json`) |
 | `gogetnovel repair <target>` | Retry `failed_images` (`--images`), detect/backfill missing chapter gaps (`--missing`), and re-run offline `AdsFilter` (`--reclean`, `--dry-run`, `--json`) |
 | `gogetnovel reset [target]` | Remove progress for a tracked story (or `--all`; optional `--delete-output`, `--json`) |
+| `gogetnovel convert <target>` | Convert a local Obsidian novel folder offline to `translate` or `raw` (`--to {translate,raw}`, `--output-dir`, `--json`) |
+| `gogetnovel export <target>` | Package a local novel offline as EPUB3 or merged/chunked TXT (`--format {epub,txt}`, `-o`, `--chunk N`, `--by-volume`, `--strip-images`, `--json`) |
+| `gogetnovel library [dir]` | Build or update `0000_Library.md` overview for an Obsidian novels directory (`--json`) |
 | `gogetnovel sites` | List registered `SiteAdapter` modules (`--json`) |
 | `gogetnovel status` | Summarize adapters, `progress/` state, and recent `issues.md` entries (`--json`) |
 
