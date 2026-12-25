@@ -15,6 +15,9 @@ class LnHakoAdapter(DeclarativeAdapter):
 
     toc_title_selector = ".series-name a"
     toc_author_selector = ".info-item a[href*='/tac-gia/']"
+    toc_cover_selector = ".series-cover .img-in-ratio"
+    toc_volume_selector = "section.volume-list"
+    toc_volume_title_selector = ".sect-title"
     toc_chapter_selector = "ul.list-chapters.at-series div.chapter-name a"
 
     content_selector = "div#chapter-content"

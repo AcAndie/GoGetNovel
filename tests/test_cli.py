@@ -299,3 +299,94 @@ def test_cli_run_missing_file_returns_1(tmp_path: Path) -> None:
     _setup_test_settings(tmp_path)
     assert main(["run", str(tmp_path / "non_existent.md")]) == 1
     assert isinstance(ProgressStore(tmp_path / "progress"), ProgressStore)
+
+
+def test_cli_verify_all_offline_and_validation(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Kiểm tra `verify --all` chạy 100% offline trên cache, skip site chưa cache và chặn --all --live."""
+    cfg = _setup_test_settings(tmp_path)
+
+    # 1. Không truyền target và không --all -> trả về 1
+    assert main(["verify"]) == 1
+    assert "--all" in capsys.readouterr().out
+
+    # 2. Dùng kèm --all --live -> bị chặn Anti-Ban (trả về 1)
+    assert main(["verify", "--all", "--live"]) == 1
+    assert "Anti-Ban" in capsys.readouterr().out
+
+    # 3. Đăng ký 2 adapter test: 1 có probe cache, 1 chưa có cache
+    class _CachedBatchAdapter(DeclarativeAdapter):
+        domains = ("batch-ok.example",)
+        language = "en"
+        toc_title_selector = "h1.t"
+        toc_chapter_selector = "ul a"
+        content_selector = "div.c"
+        title_selector = "h1.ct"
+
+    class _UncachedBatchAdapter(DeclarativeAdapter):
+        domains = ("batch-skip.example",)
+        language = "en"
+        content_selector = "div.c"
+
+    _default_registry._adapters.clear()
+    _default_registry._discovered = True
+    register_adapter(_CachedBatchAdapter)
+    register_adapter(_UncachedBatchAdapter)
+
+    pdir = Path(cfg.paths.probe_dir) / "batch-ok.example"
+    pdir.mkdir(parents=True, exist_ok=True)
+    toc_url = "https://batch-ok.example/book/1"
+    ch1_url = "https://batch-ok.example/book/1/ch1"
+    ch2_url = "https://batch-ok.example/book/1/ch2"
+
+    (pdir / "toc_raw.html").write_text(
+        f'<html><body><h1 class="t">Batch Book</h1><ul>'
+        f'<li><a href="{ch1_url}">Chapter 1: One</a></li>'
+        f'<li><a href="{ch2_url}">Chapter 2: Two</a></li>'
+        f'</ul></body></html>',
+        encoding="utf-8",
+    )
+    (pdir / "ch01_raw.html").write_text(
+        '<html><body><h1 class="ct">Chapter 1: One</h1>'
+        f'<div class="c"><p>{"Long narrative prose for chapter one in batch verify. " * 10}</p></div></body></html>',
+        encoding="utf-8",
+    )
+    (pdir / "ch02_raw.html").write_text(
+        '<html><body><h1 class="ct">Chapter 2: Two</h1>'
+        f'<div class="c"><p>{"Distinct narrative prose for chapter two in batch verify. " * 10}</p></div></body></html>',
+        encoding="utf-8",
+    )
+    (pdir / "summary.json").write_text(
+        json.dumps({
+            "status": "ok",
+            "domain": "batch-ok.example",
+            "input_url": toc_url,
+            "toc": {"url": toc_url},
+            "chapters": [{"url": ch1_url}, {"url": ch2_url}],
+            "cached_urls": {
+                toc_url: {"raw_file": "toc_raw.html"},
+                ch1_url: {"raw_file": "ch01_raw.html"},
+                ch2_url: {"raw_file": "ch02_raw.html"},
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    with patch("gogetnovel.cli.DomainSessionPool", side_effect=AssertionError("verify --all must not init pool")):
+        rc = main(["verify", "--all", "--json"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["passed"] is True
+    assert payload["network_requests"] == 0
+    assert payload["passed_count"] == 1
+    assert payload["failed_count"] == 0
+    assert payload["skipped_count"] == 1
+
+    # Chạy bản text để đảm bảo formatting không lỗi
+    rc_text = main(["verify", "--all"])
+    assert rc_text == 0
+    out_text = capsys.readouterr().out
+    assert "batch-ok.example" in out_text
+    assert "batch-skip.example" in out_text

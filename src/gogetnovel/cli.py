@@ -25,7 +25,7 @@ from gogetnovel.log import setup_logging, write_session_header
 from gogetnovel.models import RunConfig
 from gogetnovel.net.browser import PlaywrightPool
 from gogetnovel.net.http import DomainSessionPool
-from gogetnovel.probe import probe_site, verify_adapter
+from gogetnovel.probe import probe_site, verify_adapter, verify_all_adapters
 from gogetnovel.settings import Settings, apply_cli_overrides, get_settings
 from gogetnovel.sites.registry import AdapterMissingError, list_adapters
 from gogetnovel.storage import ProgressStore
@@ -110,9 +110,20 @@ def build_parser() -> argparse.ArgumentParser:
     # ── verify ────────────────────────────────────────────────────────────────
     p_verify = subparsers.add_parser(
         "verify",
-        help="Kiểm chứng SiteAdapter (mặc định 100%% offline trên cache, tùy chọn --live và --freeze).",
+        help="Kiểm chứng SiteAdapter (mặc định 100%% offline trên cache, tùy chọn --all/--live/--freeze).",
     )
-    p_verify.add_argument("target", help="Domain (vd: royalroad.com) hoặc URL cần kiểm chứng.")
+    p_verify.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="Domain (vd: royalroad.com) hoặc URL cần kiểm chứng (bỏ trống khi dùng --all).",
+    )
+    p_verify.add_argument(
+        "--all",
+        dest="verify_all",
+        action="store_true",
+        help="Kiểm chứng offline hàng loạt toàn bộ SiteAdapter có sẵn cache trong data/probe/.",
+    )
     p_verify.add_argument(
         "--chapters",
         type=int,
@@ -292,6 +303,49 @@ async def _handle_probe(args: argparse.Namespace, settings: Settings) -> int:
 
 
 async def _handle_verify(args: argparse.Namespace, settings: Settings) -> int:
+    verify_all = bool(getattr(args, "verify_all", False))
+    if verify_all:
+        if args.live:
+            print("[ERR] --all chỉ hỗ trợ kiểm chứng offline (không dùng kèm --live) để đảm bảo Anti-Ban.", flush=True)
+            return 1
+        chapters = args.chapters if args.chapters is not None else 3
+        summary = await verify_all_adapters(
+            chapters=chapters,
+            min_chars=args.min_chars,
+            probe_root=settings.probe_dir,
+        )
+        if args.json:
+            _print_json(summary)
+        else:
+            verdict = "ĐẠT" if summary.get("passed") else "TRƯỢT"
+            print(
+                f"🔎 Kiểm chứng hàng loạt (offline): {verdict} "
+                f"({summary['passed_count']}/{summary['verified_count']} đạt, "
+                f"{summary['failed_count']} trượt, {summary['skipped_count']} bỏ qua)",
+                flush=True,
+            )
+            for item in summary.get("results") or []:
+                dom = item.get("domain", "?")
+                adp = item.get("adapter", "")
+                st = item.get("status")
+                if st == "skipped":
+                    print(f"  [–] {dom} ({adp}): bỏ qua — {item.get('message')}", flush=True)
+                elif item.get("passed"):
+                    print(f"  [✔] {dom} ({adp}): C1–C5 ĐẠT", flush=True)
+                else:
+                    failed_ids = [
+                        cid
+                        for cid in ("C1", "C2", "C3", "C4", "C5")
+                        if not ((item.get("checks") or {}).get(cid) or {}).get("passed", True)
+                    ]
+                    detail = f"trượt {', '.join(failed_ids)}" if failed_ids else str(item.get("message") or st)
+                    print(f"  [✘] {dom} ({adp}): {detail}", flush=True)
+        return 0 if summary.get("passed") else 1
+
+    if not args.target:
+        print("[ERR] Cần chỉ định <target> (domain hoặc URL) hoặc dùng cờ --all.", flush=True)
+        return 1
+
     chapters = args.chapters if args.chapters is not None else (2 if args.live else 3)
 
     if args.live:

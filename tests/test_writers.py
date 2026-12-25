@@ -229,3 +229,70 @@ def test_nav_injector_and_index(tmp_path: Path) -> None:
     updated_again, index_again = inject_nav_and_index(tmp_path)
     assert updated_again == 0
     assert index_again is False
+
+
+def test_nav_injector_rich_frontmatter_cover_and_volumes(tmp_path: Path) -> None:
+    """0000_Index.md sinh YAML frontmatter đầy đủ, tự nhúng images/cover.* và gom chương theo Volume."""
+    images_dir = tmp_path / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    (images_dir / "cover.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+    (tmp_path / "0001_Ch1.md").write_text(
+        "---\ntitle: 'Chapter 1: Dawn'\nchapter_index: 1\nstory_name: \"Dragon's Tale\"\n"
+        "author: 'Jane Author'\nlanguage: 'vi'\nvolume: 'Volume 1: Awakening'\n"
+        "source_url: https://ln.example/ch1\n---\n\nBody 1.",
+        encoding="utf-8",
+    )
+    (tmp_path / "0002_Ch2.md").write_text(
+        "---\ntitle: 'Chapter 2: Dusk'\nchapter_index: 2\nvolume: 'Volume 1: Awakening'\n---\n\nBody 2.",
+        encoding="utf-8",
+    )
+    (tmp_path / "0003_Ch3.md").write_text(
+        "---\ntitle: 'Chapter 3: Horizon'\nchapter_index: 3\nvolume: 'Volume 2: Ascension'\n---\n\nBody 3.",
+        encoding="utf-8",
+    )
+
+    updated, created = inject_nav_and_index(
+        tmp_path,
+        metadata={"status": "ongoing", "source_url": "https://ln.example/novel/1"},
+    )
+    assert updated == 3
+    assert created is True
+
+    idx = (tmp_path / INDEX_FILENAME).read_text(encoding="utf-8")
+    assert idx.startswith("---\n")
+    assert 'title: "Dragon\'s Tale"' in idx
+    assert "type: novel-index" in idx
+    assert 'author: "Jane Author"' in idx
+    assert 'language: "vi"' in idx
+    assert "chapters: 3" in idx
+    assert "status: ongoing" in idx
+    assert "source: ln.example" in idx
+    assert "source_url: https://ln.example/novel/1" in idx
+    assert 'cover: "images/cover.png"' in idx
+    assert "![Cover](<images/cover.png>)" in idx
+    assert "### Volume 1: Awakening" in idx
+    assert "### Volume 2: Ascension" in idx
+    assert "1. [Chapter 1: Dawn](<0001_Ch1.md>)" in idx
+    assert "3. [Chapter 3: Horizon](<0003_Ch3.md>)" in idx
+
+    # Idempotent
+    assert inject_nav_and_index(
+        tmp_path,
+        metadata={"status": "ongoing", "source_url": "https://ln.example/novel/1"},
+    ) == (0, False)
+
+
+@pytest.mark.asyncio
+async def test_obsidian_writer_writes_volume_frontmatter(tmp_path: Path) -> None:
+    """ObsidianWriter ghi trường volume vào YAML frontmatter khi có metadata volume."""
+    writer = ObsidianWriter(tmp_path, RunConfig(output_mode="obsidian"))
+    ch = CleanedChapter(
+        index=1,
+        title="Chapter 1",
+        body_markdown="Paragraph text.",
+        metadata={"story_name": "LN", "volume": "Volume 1 - Start"},
+    )
+    path = await writer.write(ch)
+    text = path.read_text(encoding="utf-8")
+    assert "volume: 'Volume 1 - Start'" in text

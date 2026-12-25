@@ -12,6 +12,7 @@ from gogetnovel.probe.verifier import (
     OfflineCacheMissError,
     OfflineProbeFetcher,
     verify_adapter,
+    verify_all_adapters,
 )
 
 __all__ = [
@@ -23,4 +24,5 @@ __all__ = [
     "get_probe_dir",
     "probe_site",
     "verify_adapter",
+    "verify_all_adapters",
 ]

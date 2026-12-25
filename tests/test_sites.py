@@ -258,6 +258,63 @@ def test_declarative_respects_allow_slug_increment_false() -> None:
     assert chap.extra["nav_method"] == "none"
 
 
+def test_declarative_toc_volumes_and_cover_extraction() -> None:
+    """DeclarativeAdapter hỗ trợ bóc Volume, cover dạng background-image và fallback og:image."""
+
+    class _VolumeBgAdapter(DeclarativeAdapter):
+        domains = ("vol.example",)
+        language = "vi"
+        toc_title_selector = "h1.name"
+        toc_cover_selector = ".cover-box"
+        toc_volume_selector = "section.volume-list"
+        toc_volume_title_selector = ".vol-title"
+        toc_chapter_selector = "ul.chaps li a"
+        content_selector = "div.content"
+
+    toc_html = """
+    <html><body>
+      <h1 class="name">Light Novel Đa Tập</h1>
+      <div class="cover-box" style="background-image: url('/covers/s1.jpg')"></div>
+      <section class="volume-list">
+        <header><span class="vol-title">Volume 1 - Khởi đầu</span></header>
+        <ul class="chaps">
+          <li><a href="/c1">Chương 1</a></li>
+          <li><a href="/c2">Chương 2</a></li>
+        </ul>
+      </section>
+      <section class="volume-list">
+        <header><span class="vol-title">Volume 2 - Tiếp nối</span></header>
+        <ul class="chaps">
+          <li><a href="/c3">Chương 3</a></li>
+        </ul>
+      </section>
+    </body></html>
+    """
+    book = _VolumeBgAdapter().parse_toc(toc_html, "https://vol.example/book/1")
+    assert book is not None
+    assert book.cover_url == "https://vol.example/covers/s1.jpg"
+    assert [c.volume for c in book.chapters] == [
+        "Volume 1 - Khởi đầu",
+        "Volume 1 - Khởi đầu",
+        "Volume 2 - Tiếp nối",
+    ]
+
+    # Fallback og:image khi không khai báo toc_cover_selector
+    class _OgCoverAdapter(DeclarativeAdapter):
+        domains = ("og.example",)
+        toc_title_selector = "h1"
+        toc_chapter_selector = "ul a"
+        content_selector = "div.content"
+
+    og_html = (
+        '<html><head><meta property="og:image" content="https://cdn.og.example/cover.webp"></head>'
+        '<body><h1>OG Book</h1><ul><li><a href="/ch1">Ch 1</a></li></ul></body></html>'
+    )
+    book_og = _OgCoverAdapter().parse_toc(og_html, "https://og.example/book/1")
+    assert book_og is not None
+    assert book_og.cover_url == "https://cdn.og.example/cover.webp"
+
+
 # ── Tests: Custom SiteAdapter & Async Fetch ───────────────────────────────────
 
 class _JsonApiAdapter(SiteAdapter):

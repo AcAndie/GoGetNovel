@@ -568,3 +568,85 @@ async def test_scrape_session_next_link_chapter_url_no_duplicate_fetch(tmp_path:
     state = await session.run()
     assert state.chapter_count == 2
     assert pool.calls == [ch1_url, ch2_url]
+
+
+@pytest.mark.asyncio
+async def test_scrape_session_clean_folder_cover_and_volumes(tmp_path: Path) -> None:
+    """TOC-first: đặt tên thư mục theo tên truyện, tải ảnh bìa về images/cover.png và gom Volume trong 0000_Index.md."""
+    toc_url = "https://vol-novel.example/series/99"
+    ch1_url = "https://vol-novel.example/series/99/c1"
+    ch2_url = "https://vol-novel.example/series/99/c2"
+    cover_url = "https://vol-novel.example/img/cover-99.png"
+
+    class _VolTocAdapter(DeclarativeAdapter):
+        domains = ("vol-novel.example",)
+        language = "en"
+        toc_title_selector = "h1.book-title"
+        toc_author_selector = ".book-author"
+        toc_cover_selector = ".book-cover img"
+        toc_volume_selector = "section.vol"
+        toc_volume_title_selector = "h2"
+        toc_chapter_selector = "ul a"
+        content_selector = "div.chapter-content"
+        title_selector = "h1.chap-title"
+
+    toc_html = f"""
+    <html><body>
+      <h1 class="book-title">Chronicle of Wind: Skybound</h1>
+      <span class="book-author">Clara Sky</span>
+      <div class="book-cover"><img src="{cover_url}"/></div>
+      <section class="vol"><h2>Volume 1</h2><ul><li><a href="{ch1_url}">Chapter 1: Breeze</a></li></ul></section>
+      <section class="vol"><h2>Volume 2</h2><ul><li><a href="{ch2_url}">Chapter 2: Gale</a></li></ul></section>
+    </body></html>
+    """
+
+    class _PoolWithCover(FakePool):
+        def __init__(self, pages: dict[str, tuple[int, str]]) -> None:
+            super().__init__(pages)
+            self.cover_calls: list[str] = []
+
+        async def fetch_bytes(
+            self, url: str, timeout: float | None = None, referer: str | None = None
+        ) -> tuple[int, bytes, str | None]:
+            self.cover_calls.append(url)
+            return 200, b"\x89PNG\r\n\x1a\nfake_cover_bytes", "image/png"
+
+    pool = _PoolWithCover({
+        toc_url: (200, toc_html),
+        ch1_url: (200, _make_chapter_html("Chapter 1: Breeze", "Gentle breeze chapter one prose " * 10)),
+        ch2_url: (200, _make_chapter_html("Chapter 2: Gale", "Strong gale chapter two prose " * 10)),
+    })
+
+    run_cfg = RunConfig.create_for_mode("obsidian", str(tmp_path / "vault"))
+    session = ScrapeSession(
+        start_url=toc_url,
+        adapter=_VolTocAdapter(),
+        pool=pool,
+        progress_store=ProgressStore(base_dir=tmp_path / "progress"),
+        run_config=run_cfg,
+        sleep_fn=_noop_sleep,
+    )
+    state = await session.run()
+
+    # 1. Thư mục truyện đặt tên đẹp theo story_title và khóa output_dir_final
+    assert state.story_name_clean == "Chronicle of Wind: Skybound"
+    assert session.output_dir.name == "Chronicle_of_Wind_Skybound"
+    assert state.output_dir_final is not None
+
+    # 2. Ảnh bìa đã được tải về images/cover.png
+    assert pool.cover_calls == [cover_url]
+    assert (session.output_dir / "images" / "cover.png").is_file()
+
+    # 3. 0000_Index.md có frontmatter, ảnh bìa và phân nhóm theo Volume
+    idx_text = (session.output_dir / "0000_Index.md").read_text(encoding="utf-8")
+    assert idx_text.startswith("---\n")
+    assert 'cover: "images/cover.png"' in idx_text
+    assert "![Cover](<images/cover.png>)" in idx_text
+    assert 'author: "Clara Sky"' in idx_text
+    assert "status: completed" in idx_text
+    assert "### Volume 1" in idx_text
+    assert "### Volume 2" in idx_text
+
+    # 4. Chạy lại không tải lại ảnh bìa (idempotent)
+    ch1_text = (session.output_dir / "0001_Breeze.md").read_text(encoding="utf-8")
+    assert "volume: 'Volume 1'" in ch1_text

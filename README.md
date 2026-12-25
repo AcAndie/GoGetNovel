@@ -182,7 +182,7 @@ class RoyalRoadAdapter(DeclarativeAdapter):
 | Command | Description |
 |---|---|
 | `gogetnovel probe <url>` | Safe probe (`--kind {auto,toc,chapter}`, `--chapters N`, `--refresh`, `--playwright`, `--capture-xhr`, `--json`) |
-| `gogetnovel verify <target>` | Verify `SiteAdapter` contracts `C1`–`C5` & render previews (`--chapters N`, `--live`, `--freeze`, `--min-chars N`, `--json`) |
+| `gogetnovel verify [target]` | Verify `SiteAdapter` contracts `C1`–`C5` & render previews (`--all`, `--chapters N`, `--live`, `--freeze`, `--min-chars N`, `--json`) |
 | `gogetnovel run [input]` | Bulk scrape from `links.md` or a single URL (`--output-mode`, `--output-dir`, `--from N`, `--to N`, `--max-chapters N`, `--max-pw-instances N`, `--per-host-concurrency N`) |
 | `gogetnovel sites` | List registered `SiteAdapter` modules (`--json`) |
 | `gogetnovel status` | Summarize adapters, `progress/` state, and recent `issues.md` entries (`--json`) |

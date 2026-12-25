@@ -38,6 +38,7 @@ from gogetnovel.sites.registry import (
     AdapterMissingError,
     find_adapter,
     get_adapter,
+    list_adapters,
     normalize_domain,
     reload_adapters,
 )
@@ -740,8 +741,76 @@ async def verify_adapter(
     }
 
 
+async def verify_all_adapters(
+    *,
+    chapters: int = 3,
+    min_chars: int = 300,
+    probe_root: str | Path | None = None,
+) -> dict[str, Any]:
+    """Kiểm chứng offline hàng loạt toàn bộ SiteAdapter đã đăng ký có sẵn probe cache (0 request mạng)."""
+    adapters = list_adapters()
+    results: list[dict[str, Any]] = []
+    passed_count = 0
+    failed_count = 0
+    skipped_count = 0
+
+    for item in adapters:
+        adapter_name = str(item.get("name") or "")
+        domains = [str(d) for d in (item.get("domains") or []) if d]
+        cached_domain: str | None = None
+        for dom in domains:
+            pdir = get_probe_dir(dom, probe_root)
+            if (pdir / "summary.json").is_file():
+                cached_domain = dom
+                break
+
+        if cached_domain is None:
+            skipped_count += 1
+            results.append({
+                "status": "skipped",
+                "mode": "offline",
+                "domain": domains[0] if domains else adapter_name,
+                "adapter": adapter_name,
+                "passed": None,
+                "message": "Chưa có probe cache (data/probe/<domain>/summary.json).",
+                "network_requests": 0,
+            })
+            continue
+
+        report = await verify_adapter(
+            cached_domain,
+            chapters=chapters,
+            live=False,
+            freeze=False,
+            min_chars=min_chars,
+            probe_root=probe_root,
+        )
+        if report.get("passed"):
+            passed_count += 1
+        else:
+            failed_count += 1
+        results.append(report)
+
+    verified_count = passed_count + failed_count
+    overall_passed = failed_count == 0 and verified_count > 0
+
+    return {
+        "status": "ok" if overall_passed else ("empty" if verified_count == 0 else "failed"),
+        "mode": "offline",
+        "total_adapters": len(adapters),
+        "verified_count": verified_count,
+        "passed_count": passed_count,
+        "failed_count": failed_count,
+        "skipped_count": skipped_count,
+        "passed": overall_passed,
+        "network_requests": 0,
+        "results": results,
+    }
+
+
 __all__ = [
     "OfflineCacheMissError",
     "OfflineProbeFetcher",
     "verify_adapter",
+    "verify_all_adapters",
 ]

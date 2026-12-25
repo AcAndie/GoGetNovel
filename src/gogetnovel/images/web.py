@@ -131,3 +131,81 @@ class WebImageFetcher:
             return None
 
         return rel_path
+
+
+_COVER_EXTS: tuple[str, ...] = (".jpg", ".jpeg", ".png", ".webp", ".gif")
+
+
+def find_existing_cover(output_dir: str | Path) -> str | None:
+    """Tìm ảnh bìa đã tải sẵn trong output_dir/images/cover.<ext> và trả đường dẫn tương đối."""
+    images_dir = Path(output_dir) / "images"
+    if not images_dir.is_dir():
+        return None
+    for ext in _COVER_EXTS:
+        if (images_dir / f"cover{ext}").is_file():
+            return f"images/cover{ext}"
+    return None
+
+
+async def download_cover_image(
+    pool: Any,
+    cover_url: str,
+    output_dir: str | Path,
+    *,
+    referer: str | None = None,
+) -> str | None:
+    """Tải ảnh bìa từ cover_url về output_dir/images/cover.<ext> (idempotent nếu đã tồn tại)."""
+    if not cover_url or not cover_url.strip():
+        return None
+
+    out = Path(output_dir)
+    existing = find_existing_cover(out)
+    if existing:
+        return existing
+
+    if pool is None or not hasattr(pool, "fetch_bytes"):
+        return None
+
+    try:
+        try:
+            status, data, ct = await pool.fetch_bytes(cover_url, timeout=30, referer=referer)
+        except TypeError:
+            status, data, ct = await pool.fetch_bytes(cover_url, timeout=30)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.warning("[Cover] Tải ảnh bìa thất bại (%s): %s", cover_url, e)
+        return None
+
+    if status != 200 or not data or len(data) > MAX_IMAGE_SIZE:
+        logger.debug("[Cover] Bỏ qua ảnh bìa %s (status=%s, size=%d)", cover_url, status, len(data or b""))
+        return None
+
+    ext = detect_image_extension(ct, data[:16])
+    images_dir = out / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    filename = f"cover{ext}"
+    abs_path = images_dir / filename
+    tmp_path = abs_path.with_suffix(abs_path.suffix + ".tmp")
+
+    def _write_cover() -> None:
+        try:
+            tmp_path.write_bytes(data)
+            os.replace(tmp_path, abs_path)
+        except BaseException:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            raise
+
+    try:
+        await asyncio.to_thread(_write_cover)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.warning("[Cover] Lưu ảnh bìa thất bại (%s): %s", abs_path, e)
+        return None
+
+    return f"images/{filename}"

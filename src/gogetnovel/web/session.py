@@ -18,7 +18,7 @@ from bs4 import BeautifulSoup
 from gogetnovel.extract.nav import find_next_url
 from gogetnovel.html.cleaner import strip_duplicate_title_header, strip_nav_edges
 from gogetnovel.images.stage import apply_image_stage
-from gogetnovel.images.web import WebImageFetcher
+from gogetnovel.images.web import WebImageFetcher, download_cover_image
 from gogetnovel.log import IssueReporter
 from gogetnovel.models import (
     BookInfo,
@@ -303,6 +303,16 @@ class ScrapeSession:
         self.consecutive_timeouts: int = 0
         self._initialized: bool = False
 
+    def _maybe_set_clean_story_name(self, candidate: str | None) -> None:
+        """Đặt story_name_clean cho truyện mới (chưa khóa output_dir_final) để đặt tên thư mục đẹp."""
+        if not candidate:
+            return
+        cleaned = candidate.strip()
+        if not cleaned or cleaned.lower() in {"unknown novel", "unknown title", "untitled"}:
+            return
+        if not self.state.story_name_clean and not self.state.output_dir_final and self.state.chapter_count == 0:
+            self.state.story_name_clean = cleaned
+
     def _init_runtime_components(self, *, create_dir: bool = True) -> None:
         """Khởi tạo thư mục output, Writer, IssueReporter label và AdsFilter."""
         self.output_dir = resolve_story_output_dir(self.state, self.run_config.output_dir)
@@ -395,6 +405,7 @@ class ScrapeSession:
                     self._toc_fetched_network = not was_prefetched
                     if book.title and not self.state.story_title:
                         self.state.story_title = book.title
+                    self._maybe_set_clean_story_name(book.title)
 
                     all_items = [
                         (ref.index if ref.index is not None else idx, ref)
@@ -431,6 +442,17 @@ class ScrapeSession:
                         self.state.current_url = None
 
                     self._init_runtime_components()
+                    if (
+                        self.run_config.output_mode == "obsidian"
+                        and self.run_config.download_images
+                        and book.cover_url
+                    ):
+                        await download_cover_image(
+                            self.pool,
+                            book.cover_url,
+                            self.output_dir,
+                            referer=book.source_url or toc_url,
+                        )
                     await self.progress_store.save_state(self.state)
                     self._initialized = True
                     return self._toc_queue[0][1].url if self._toc_queue else None
@@ -488,6 +510,7 @@ class ScrapeSession:
             )
             if classification.story_title and not self.state.story_title:
                 self.state.story_title = classification.story_title
+            self._maybe_set_clean_story_name(classification.story_title)
             current_url = resolved_url
             self.state.current_url = current_url
 
@@ -510,6 +533,7 @@ class ScrapeSession:
         prefetched_html: str | None = None,
         chapter_index: int | None = None,
         fallback_title: str | None = None,
+        volume: str | None = None,
     ) -> StepResult:
         """Xử lý một chương đơn lẻ qua SiteAdapter và trả về StepResult."""
         if not self._initialized:
@@ -865,6 +889,8 @@ class ScrapeSession:
             metadata["author"] = author
         if language:
             metadata["language"] = language
+        if volume:
+            metadata["volume"] = volume
 
         chapter_dto = CleanedChapter(
             index=target_index,
@@ -987,6 +1013,7 @@ class ScrapeSession:
                 chap_url,
                 chapter_index=ch_idx,
                 fallback_title=ref.title or None,
+                volume=ref.volume,
             )
             outcome = step_res.outcome
             logger.info(
@@ -1212,9 +1239,20 @@ class ScrapeSession:
                         or (self.book_info.title if self.book_info else None)
                         or self.domain
                     )
+                    index_meta = {
+                        "author": self.book_info.author if self.book_info else None,
+                        "language": (self.book_info.language if self.book_info else None) or self.adapter.language,
+                        "status": "completed" if self.state.completed else "ongoing",
+                        "source_url": (self.book_info.source_url if self.book_info else None) or self.start_url,
+                    }
                     await asyncio.wait_for(
                         asyncio.shield(
-                            asyncio.to_thread(inject_nav_and_index, self.output_dir, story_display)
+                            asyncio.to_thread(
+                                inject_nav_and_index,
+                                self.output_dir,
+                                story_display,
+                                metadata=index_meta,
+                            )
                         ),
                         timeout=5.0,
                     )

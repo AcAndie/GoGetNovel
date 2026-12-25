@@ -18,7 +18,7 @@ from gogetnovel.extract.title import strip_site_suffix
 from gogetnovel.models import CleanedChapter
 from gogetnovel.writers.base import ChapterWriter
 
-_FRONTMATTER_META_KEYS = ("story_name", "language", "author")
+_FRONTMATTER_META_KEYS = ("story_name", "language", "author", "volume")
 
 # Em-space (U+2003) lùi đầu dòng trực quan mà không bị CommonMark coi là 4 spaces code block
 _PARA_INDENT = " "

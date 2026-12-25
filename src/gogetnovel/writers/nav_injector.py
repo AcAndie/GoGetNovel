@@ -12,12 +12,15 @@ Chức năng:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
+from gogetnovel.images.web import find_existing_cover
 from gogetnovel.storage import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -140,25 +143,85 @@ def _inject_chapter_nav(content: str, prev: Path | None, nxt: Path | None) -> st
     return "\n".join(parts) + "\n"
 
 
+def _yaml_scalar(value: str) -> str:
+    """Định dạng chuỗi hợp lệ chuẩn YAML double-quoted (an toàn với dấu ngoặc và ký tự Unicode)."""
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _build_index_content(
     story_name: str,
-    chapters: list[tuple[Path, str]],
+    chapters: list[tuple[Path, str, str | None]],
     source: str | None,
+    *,
+    author: str | None = None,
+    language: str | None = None,
+    status: str | None = None,
+    source_url: str | None = None,
+    cover_path: str | None = None,
 ) -> str:
-    """Tạo nội dung cho 0000_Index.md."""
+    """Tạo nội dung cho 0000_Index.md kèm YAML frontmatter, ảnh bìa và phân nhóm theo Volume."""
     today = datetime.now().strftime("%Y-%m-%d")
     parts: list[str] = []
+
+    # 1. YAML Frontmatter (tương thích Obsidian Properties / Dataview / Bases)
+    parts.append("---")
+    parts.append(f"title: {_yaml_scalar(story_name)}")
+    parts.append("type: novel-index")
+    if author:
+        parts.append(f"author: {_yaml_scalar(author)}")
+    if language:
+        parts.append(f"language: {_yaml_scalar(language)}")
+    parts.append(f"chapters: {len(chapters)}")
+    if status:
+        parts.append(f"status: {status}")
+    if source:
+        parts.append(f"source: {source}")
+    if source_url:
+        parts.append(f"source_url: {source_url}")
+    if cover_path:
+        parts.append(f"cover: {_yaml_scalar(cover_path)}")
+    parts.append(f"updated: {today}")
+    parts.append("---")
+    parts.append("")
+
+    # 2. Tiêu đề + Ảnh bìa (nếu có) + Callout thông tin
     parts.append(f"# {story_name}\n")
+    if cover_path:
+        parts.append(f"![Cover](<{cover_path}>)\n")
+
     parts.append("> [!abstract] Story Info")
+    if author:
+        parts.append(f"> - **Author**: {author}")
+    if language:
+        parts.append(f"> - **Language**: {language}")
     parts.append(f"> - **Chapters**: {len(chapters)}")
+    if status:
+        parts.append(f"> - **Status**: {status}")
     if source:
         parts.append(f"> - **Source**: {source}")
     parts.append(f"> - **Last updated**: {today}")
     parts.append("")
+
+    # 3. Mục lục chương (tự động gom theo Volume nếu có ít nhất 1 chương gắn volume)
     parts.append("## Chapters")
     parts.append("")
-    for i, (path, title) in enumerate(chapters, 1):
-        parts.append(f"{i}. {_md_link(title, path.name)}")
+    has_volumes = any(vol for _, _, vol in chapters)
+    if not has_volumes:
+        for i, (path, title, _) in enumerate(chapters, 1):
+            parts.append(f"{i}. {_md_link(title, path.name)}")
+    else:
+        current_vol: str | None = None
+        for i, (path, title, vol) in enumerate(chapters, 1):
+            vol_label = (vol or "").strip() or None
+            if vol_label != current_vol:
+                if current_vol is not None or i > 1:
+                    parts.append("")
+                heading = vol_label or "Other"
+                parts.append(f"### {heading}")
+                parts.append("")
+                current_vol = vol_label
+            parts.append(f"{i}. {_md_link(title, path.name)}")
+
     parts.append("")
     return "\n".join(parts)
 
@@ -167,6 +230,8 @@ def inject_nav_and_index(
     output_dir: str | Path,
     story_name: str | None = None,
     extension: str = ".md",
+    *,
+    metadata: dict[str, Any] | None = None,
 ) -> tuple[int, bool]:
     """Tạo mục lục 0000_Index.md và chèn điều hướng đáy trang cho toàn bộ file chương."""
     out = Path(output_dir)
@@ -174,11 +239,20 @@ def inject_nav_and_index(
     if not files:
         return 0, False
 
-    titles: list[str] = []
+    extra_meta = metadata or {}
+    chapters_meta: list[tuple[Path, str, str | None]] = []
     source: str | None = None
+    source_url: str | None = str(extra_meta.get("source_url") or "").strip() or None
+    author: str | None = str(extra_meta.get("author") or "").strip() or None
+    language: str | None = str(extra_meta.get("language") or "").strip() or None
+    status: str | None = str(extra_meta.get("status") or "").strip() or None
+
     for f in files:
         meta = _read_frontmatter(f)
-        titles.append(meta.get("title") or f.stem)
+        title = meta.get("title") or f.stem
+        vol = meta.get("volume") or None
+        chapters_meta.append((f, title, vol))
+
         if source is None and meta.get("source_url"):
             try:
                 source = urlparse(meta["source_url"]).netloc or None
@@ -186,16 +260,33 @@ def inject_nav_and_index(
                 logger.debug("[NavInjector] urlparse failed for %r: %s", meta["source_url"], e)
         if story_name is None and meta.get("story_name"):
             story_name = meta["story_name"]
+        if author is None and meta.get("author"):
+            author = meta["author"]
+        if language is None and meta.get("language"):
+            language = meta["language"]
+
+    if source is None and source_url:
+        try:
+            source = urlparse(source_url).netloc or None
+        except Exception:
+            source = None
 
     if not story_name:
         story_name = out.name.replace("_", " ")
+
+    cover_path = str(extra_meta.get("cover_path") or "").strip() or find_existing_cover(out)
 
     # 1. Ghi Index TOC
     index_path = out / INDEX_FILENAME
     index_content = _build_index_content(
         story_name=story_name,
-        chapters=list(zip(files, titles, strict=True)),
+        chapters=chapters_meta,
         source=source,
+        author=author,
+        language=language,
+        status=status,
+        source_url=source_url,
+        cover_path=cover_path,
     )
     try:
         existing = index_path.read_text(encoding="utf-8") if index_path.exists() else ""

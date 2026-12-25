@@ -176,6 +176,8 @@ class DeclarativeAdapter(SiteAdapter):
     toc_author_selector: ClassVar[str | None] = None
     toc_cover_selector: ClassVar[str | None] = None
     toc_chapter_selector: ClassVar[str | None] = None
+    toc_volume_selector: ClassVar[str | None] = None
+    toc_volume_title_selector: ClassVar[str | None] = None
     toc_reverse: ClassVar[bool] = False
 
     # Khai báo trang chương
@@ -207,22 +209,35 @@ class DeclarativeAdapter(SiteAdapter):
         chapters: list[ChapterRef] = []
         seen_urls: set[str] = set()
 
-        for el in soup.select(self.toc_chapter_selector):
-            a_tag = el if (el.name == "a" and el.get("href")) else el.find("a", href=True)
-            if a_tag is None:
-                continue
-            raw_href = str(a_tag.get("href") or "").strip()
-            if not raw_href or raw_href.startswith("#") or raw_href.lower().startswith("javascript:"):
-                continue
+        def _collect_chapters(container: Any, volume_title: str | None = None) -> None:
+            for el in container.select(self.toc_chapter_selector):
+                a_tag = el if (el.name == "a" and el.get("href")) else el.find("a", href=True)
+                if a_tag is None:
+                    continue
+                raw_href = str(a_tag.get("href") or "").strip()
+                if not raw_href or raw_href.startswith("#") or raw_href.lower().startswith("javascript:"):
+                    continue
 
-            abs_url = urldefrag(urljoin(url, raw_href)).url
-            if not abs_url or abs_url in seen_urls:
-                continue
-            seen_urls.add(abs_url)
+                abs_url = urldefrag(urljoin(url, raw_href)).url
+                if not abs_url or abs_url in seen_urls:
+                    continue
+                seen_urls.add(abs_url)
 
-            raw_title = a_tag.get_text(" ", strip=True) or str(a_tag.get("title") or "")
-            ch_title = normalize_title(raw_title)
-            chapters.append(ChapterRef(url=abs_url, title=ch_title))
+                raw_title = a_tag.get_text(" ", strip=True) or str(a_tag.get("title") or "")
+                ch_title = normalize_title(raw_title)
+                chapters.append(ChapterRef(url=abs_url, title=ch_title, volume=volume_title))
+
+        if self.toc_volume_selector:
+            for vol_el in soup.select(self.toc_volume_selector):
+                vol_title: str | None = None
+                if self.toc_volume_title_selector:
+                    title_el = vol_el.select_one(self.toc_volume_title_selector)
+                    if title_el is not None:
+                        vol_title = normalize_title(title_el.get_text(" ", strip=True)) or None
+                _collect_chapters(vol_el, volume_title=vol_title)
+
+        if not chapters:
+            _collect_chapters(soup, volume_title=None)
 
         if not chapters:
             return None
@@ -290,23 +305,33 @@ class DeclarativeAdapter(SiteAdapter):
         return None
 
     def _extract_toc_cover(self, soup: BeautifulSoup, base_url: str) -> str | None:
-        """Lấy URL ảnh bìa trên trang TOC."""
-        if not self.toc_cover_selector:
-            return None
+        """Lấy URL ảnh bìa trên trang TOC (hỗ trợ img, meta, background-image và fallback og:image)."""
+        if self.toc_cover_selector:
+            el = soup.select_one(self.toc_cover_selector)
+            if el is not None:
+                if el.name == "img":
+                    found = resolve_image_url(el, base_url)
+                    if found:
+                        return found
+                if el.get("content"):
+                    return urljoin(base_url, str(el["content"]).strip())
+                if el.get("href"):
+                    return urljoin(base_url, str(el["href"]).strip())
+                style = str(el.get("style") or "")
+                bg_match = re.search(r"url\(\s*['\"]?([^)'\"\s]+)['\"]?\s*\)", style, re.IGNORECASE)
+                if bg_match and not bg_match.group(1).lower().startswith("data:"):
+                    return urljoin(base_url, bg_match.group(1).strip())
+                img_child = el.find("img")
+                if img_child is not None:
+                    found = resolve_image_url(img_child, base_url)
+                    if found:
+                        return found
 
-        el = soup.select_one(self.toc_cover_selector)
-        if el is None:
-            return None
-
-        if el.name == "img":
-            return resolve_image_url(el, base_url)
-        if el.get("content"):
-            return urljoin(base_url, str(el["content"]).strip())
-        if el.get("href"):
-            return urljoin(base_url, str(el["href"]).strip())
-        img_child = el.find("img")
-        if img_child is not None:
-            return resolve_image_url(img_child, base_url)
+        og_img = soup.find("meta", property="og:image")
+        if og_img and og_img.get("content"):
+            cand = str(og_img["content"]).strip()
+            if cand and not cand.lower().startswith("data:"):
+                return urljoin(base_url, cand)
         return None
 
     def parse_chapter(self, html: str, url: str) -> ChapterData:

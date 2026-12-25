@@ -182,7 +182,7 @@ class RoyalRoadAdapter(DeclarativeAdapter):
 | Lệnh | Mô tả |
 |---|---|
 | `gogetnovel probe <url>` | Thăm dò an toàn (`--kind {auto,toc,chapter}`, `--chapters N`, `--refresh`, `--playwright`, `--capture-xhr`, `--json`) |
-| `gogetnovel verify <target>` | Kiểm chứng `SiteAdapter` `C1`–`C5` & xuất preview (`--chapters N`, `--live`, `--freeze`, `--min-chars N`, `--json`) |
+| `gogetnovel verify [target]` | Kiểm chứng `SiteAdapter` `C1`–`C5` & xuất preview (`--all`, `--chapters N`, `--live`, `--freeze`, `--min-chars N`, `--json`) |
 | `gogetnovel run [input]` | Cào tự động từ `links.md` hoặc 1 URL (`--output-mode`, `--output-dir`, `--from N`, `--to N`, `--max-chapters N`, `--max-pw-instances N`, `--per-host-concurrency N`) |
 | `gogetnovel sites` | Liệt kê các `SiteAdapter` đã đăng ký (`--json`) |
 | `gogetnovel status` | Tóm tắt adapter, tiến độ `progress/` và các dòng lỗi gần nhất trong `issues.md` (`--json`) |
