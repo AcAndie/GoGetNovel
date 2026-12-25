@@ -184,6 +184,9 @@ class RoyalRoadAdapter(DeclarativeAdapter):
 | `gogetnovel probe <url>` | Thăm dò an toàn (`--kind {auto,toc,chapter}`, `--chapters N`, `--refresh`, `--playwright`, `--capture-xhr`, `--json`) |
 | `gogetnovel verify [target]` | Kiểm chứng `SiteAdapter` `C1`–`C5` & xuất preview (`--all`, `--chapters N`, `--live`, `--freeze`, `--min-chars N`, `--json`) |
 | `gogetnovel run [input]` | Cào tự động từ `links.md` hoặc 1 URL (`--output-mode`, `--output-dir`, `--from N`, `--to N`, `--max-chapters N`, `--max-pw-instances N`, `--per-host-concurrency N`) |
+| `gogetnovel update [target]` | Kiểm tra (`--check` / `gogetnovel check`) hoặc kéo chương mới cho các truyện đang theo dõi trong `progress/` (`--json`) |
+| `gogetnovel repair <target>` | Tải bù ảnh lỗi (`--images`), phát hiện/cào bù chương khuyết (`--missing`) và chạy lại `AdsFilter` offline (`--reclean`, `--dry-run`, `--json`) |
+| `gogetnovel reset [target]` | Xóa tiến độ của 1 truyện (hoặc `--all`; tùy chọn `--delete-output`, `--json`) |
 | `gogetnovel sites` | Liệt kê các `SiteAdapter` đã đăng ký (`--json`) |
 | `gogetnovel status` | Tóm tắt adapter, tiến độ `progress/` và các dòng lỗi gần nhất trong `issues.md` (`--json`) |
 

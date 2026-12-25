@@ -1,6 +1,13 @@
 """gogetnovel.web — Điều phối và vòng lặp cào web tự động (0 AI API)."""
 from __future__ import annotations
 
+from gogetnovel.web.manage import (
+    check_for_updates,
+    repair_story,
+    reset_stories,
+    resolve_tracked_targets,
+    update_tracked_stories,
+)
 from gogetnovel.web.runner import (
     AdapterMissingError,
     close_pools,
@@ -49,6 +56,7 @@ __all__ = [
     "StepResult",
     "TIMEOUT_BACKOFF_BASE",
     "build_story_id_regex",
+    "check_for_updates",
     "classify_url",
     "close_pools",
     "extract_story_title",
@@ -58,9 +66,13 @@ __all__ = [
     "make_fingerprint",
     "normalize_domain",
     "parse_links",
+    "repair_story",
+    "reset_stories",
     "resolve_start_url",
+    "resolve_tracked_targets",
     "run_novel_task",
     "run_web_tasks",
     "silence_windows_transport_errors",
     "story_id_ok",
+    "update_tracked_stories",
 ]

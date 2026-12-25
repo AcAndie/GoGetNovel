@@ -184,6 +184,9 @@ class RoyalRoadAdapter(DeclarativeAdapter):
 | `gogetnovel probe <url>` | Safe probe (`--kind {auto,toc,chapter}`, `--chapters N`, `--refresh`, `--playwright`, `--capture-xhr`, `--json`) |
 | `gogetnovel verify [target]` | Verify `SiteAdapter` contracts `C1`–`C5` & render previews (`--all`, `--chapters N`, `--live`, `--freeze`, `--min-chars N`, `--json`) |
 | `gogetnovel run [input]` | Bulk scrape from `links.md` or a single URL (`--output-mode`, `--output-dir`, `--from N`, `--to N`, `--max-chapters N`, `--max-pw-instances N`, `--per-host-concurrency N`) |
+| `gogetnovel update [target]` | Check (`--check` / `gogetnovel check`) or pull new chapters for tracked stories in `progress/` (`--json`) |
+| `gogetnovel repair <target>` | Retry `failed_images` (`--images`), detect/backfill missing chapter gaps (`--missing`), and re-run offline `AdsFilter` (`--reclean`, `--dry-run`, `--json`) |
+| `gogetnovel reset [target]` | Remove progress for a tracked story (or `--all`; optional `--delete-output`, `--json`) |
 | `gogetnovel sites` | List registered `SiteAdapter` modules (`--json`) |
 | `gogetnovel status` | Summarize adapters, `progress/` state, and recent `issues.md` entries (`--json`) |
 

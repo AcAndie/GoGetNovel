@@ -211,6 +211,74 @@ class ProgressStore:
                     except OSError as e:
                         logger.warning("Không thể xóa %s: %s", path, e)
 
+    async def remove_story(self, story_key: str) -> bool:
+        """Xóa toàn bộ tiến độ và thư mục progress/<story_key>/."""
+        await self.clear(story_key)
+        story_dir = self.get_story_dir(story_key)
+        if not story_dir.exists():
+            return False
+        try:
+            await asyncio.to_thread(story_dir.rmdir)
+        except OSError:
+            pass
+        return True
+
+    async def list_states(self) -> list[StoryState]:
+        """Liệt kê toàn bộ StoryState hiện có trong progress/, sắp xếp theo story_key."""
+        if not self.base_dir.is_dir():
+            return []
+
+        entries = sorted(
+            (e for e in self.base_dir.iterdir() if e.is_dir() and (e / "state.json").is_file()),
+            key=lambda p: p.name,
+        )
+        states: list[StoryState] = []
+        for entry in entries:
+            st = await self.load_state(entry.name)
+            if st is not None:
+                states.append(st)
+        return states
+
+    async def find_states(self, query: str) -> list[StoryState]:
+        """Tìm StoryState theo số thứ tự 1-based (từ `status`), story_key, URL hoặc chuỗi con tiêu đề."""
+        q = (query or "").strip()
+        if not q:
+            return []
+
+        all_states = await self.list_states()
+        if not all_states:
+            return []
+
+        if q.isdigit():
+            idx = int(q)
+            if 1 <= idx <= len(all_states):
+                return [all_states[idx - 1]]
+            return []
+
+        q_norm = q.rstrip("/").lower()
+        # Ưu tiên khớp chính xác story_key hoặc start_url
+        exact = [
+            st
+            for st in all_states
+            if st.story_key.lower() == q_norm or (st.start_url or "").rstrip("/").lower() == q_norm
+        ]
+        if exact:
+            return exact
+
+        # Fallback: khớp chuỗi con không phân biệt hoa thường trên title / key / url / tên thư mục
+        matches: list[StoryState] = []
+        for st in all_states:
+            haystacks = [
+                st.story_key,
+                st.start_url or "",
+                st.story_title or "",
+                st.story_name_clean or "",
+                Path(st.output_dir_final).name if st.output_dir_final else "",
+            ]
+            if any(q_norm in h.lower() for h in haystacks if h):
+                matches.append(st)
+        return matches
+
     async def record_seen(
         self,
         story_key: str,

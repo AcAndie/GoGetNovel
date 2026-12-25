@@ -29,6 +29,12 @@ from gogetnovel.probe import probe_site, verify_adapter, verify_all_adapters
 from gogetnovel.settings import Settings, apply_cli_overrides, get_settings
 from gogetnovel.sites.registry import AdapterMissingError, list_adapters
 from gogetnovel.storage import ProgressStore
+from gogetnovel.web.manage import (
+    check_for_updates,
+    repair_story,
+    reset_stories,
+    update_tracked_stories,
+)
 from gogetnovel.web.runner import (
     close_pools,
     is_valid_url,
@@ -40,7 +46,7 @@ from gogetnovel.writers.nav_injector import heal_missing_indexes
 
 logger = logging.getLogger("gogetnovel.cli")
 
-_SUBCOMMANDS = frozenset({"probe", "verify", "run", "sites", "status"})
+_SUBCOMMANDS = frozenset({"probe", "verify", "run", "update", "check", "repair", "reset", "sites", "status"})
 
 
 def normalize_argv(argv: Sequence[str] | None = None) -> list[str]:
@@ -212,6 +218,132 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="N",
         help="Số request đồng thời tối đa trên mỗi domain (mặc định: 3).",
+    )
+
+    # ── update / check ────────────────────────────────────────────────────────
+    p_update = subparsers.add_parser(
+        "update",
+        aliases=["check"],
+        help="Kiểm tra (--check / lệnh `check`) hoặc kéo chương mới cho các truyện đang theo dõi trong progress/.",
+    )
+    p_update.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="Lọc 1 truyện theo số thứ tự (từ `status`), tên truyện, story_key hoặc URL (bỏ trống = tất cả).",
+    )
+    p_update.add_argument(
+        "--check",
+        "--dry-run",
+        dest="check_only",
+        action="store_true",
+        help="Chỉ kiểm tra xem truyện nào có chương mới, không tải nội dung chương.",
+    )
+    p_update.add_argument(
+        "--output-mode",
+        choices=["obsidian", "translate", "raw"],
+        default=None,
+        help="Chế độ đầu ra khi kéo chương mới: obsidian, translate, hoặc raw.",
+    )
+    p_update.add_argument(
+        "--output-dir",
+        default=None,
+        help="Thư mục lưu kết quả (ghi đè config.toml).",
+    )
+    p_update.add_argument(
+        "--max-chapters",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Giới hạn số chương mới tải tối đa cho mỗi truyện.",
+    )
+    p_update.add_argument(
+        "--max-pw-instances",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Số instance Playwright tối đa chạy đồng thời.",
+    )
+    p_update.add_argument(
+        "--per-host-concurrency",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Số request đồng thời tối đa trên mỗi domain.",
+    )
+    p_update.add_argument(
+        "--json",
+        action="store_true",
+        help="Xuất báo cáo dạng JSON sạch ra stdout.",
+    )
+
+    # ── repair ────────────────────────────────────────────────────────────────
+    p_repair = subparsers.add_parser(
+        "repair",
+        help="Tải bù ảnh lỗi (failed_images), phát hiện/cào bù chương thiếu và chạy lại AdsFilter offline.",
+    )
+    p_repair.add_argument(
+        "target",
+        help="Đường dẫn thư mục truyện trên đĩa hoặc số thứ tự/tên truyện/story_key/URL trong progress/.",
+    )
+    p_repair.add_argument(
+        "--images",
+        action="store_true",
+        help="Chỉ tải bù các URL ảnh nằm trong failed_images của frontmatter.",
+    )
+    p_repair.add_argument(
+        "--missing",
+        action="store_true",
+        help="Chỉ phát hiện và cào bù các chương bị khuyết chỉ số (yêu cầu adapter có TOC).",
+    )
+    p_repair.add_argument(
+        "--reclean",
+        action="store_true",
+        help="Chỉ chạy lại AdsFilter offline trên các file chương đã tải (0 request mạng).",
+    )
+    p_repair.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Chỉ báo cáo những gì sẽ sửa, không tải mạng và không ghi đè file.",
+    )
+    p_repair.add_argument(
+        "--output-mode",
+        choices=["obsidian", "translate", "raw"],
+        default=None,
+        help="Chế độ writer dùng khi cào bù chương thiếu.",
+    )
+    p_repair.add_argument(
+        "--json",
+        action="store_true",
+        help="Xuất báo cáo dạng JSON sạch ra stdout.",
+    )
+
+    # ── reset ─────────────────────────────────────────────────────────────────
+    p_reset = subparsers.add_parser(
+        "reset",
+        help="Xóa tiến độ của 1 truyện (hoặc --all) trong progress/ để cào lại hoặc bỏ theo dõi.",
+    )
+    p_reset.add_argument(
+        "target",
+        nargs="?",
+        default=None,
+        help="Số thứ tự (từ `status`), tên truyện, story_key hoặc URL (bỏ trống khi dùng --all).",
+    )
+    p_reset.add_argument(
+        "--all",
+        dest="reset_all",
+        action="store_true",
+        help="Xóa toàn bộ tiến độ đang theo dõi trong progress/.",
+    )
+    p_reset.add_argument(
+        "--delete-output",
+        action="store_true",
+        help="Xóa kèm thư mục chương đã tải trên đĩa (mặc định giữ lại file truyện).",
+    )
+    p_reset.add_argument(
+        "--json",
+        action="store_true",
+        help="Xuất báo cáo dạng JSON sạch ra stdout.",
     )
 
     # ── sites ─────────────────────────────────────────────────────────────────
@@ -482,10 +614,10 @@ async def _handle_status(args: argparse.Namespace, settings: Settings) -> int:
         print(f"📊 Trạng thái GoGetNovel v{__version__}", flush=True)
         print(f"  - SiteAdapters: {len(adapters)} ({', '.join(site_domains) or 'trống'})", flush=True)
         print(f"  - Truyện đang theo dõi: {len(stories)}", flush=True)
-        for st in stories:
+        for idx, st in enumerate(stories, start=1):
             status_tag = "xong" if st["completed"] else "đang cào"
             print(
-                f"    • {st['story_title'] or st['story_key']}: {st['chapter_count']} chương ({status_tag})",
+                f"    #{idx} {st['story_title'] or st['story_key']}: {st['chapter_count']} chương ({status_tag})",
                 flush=True,
             )
         print(f"  - Issues gần nhất ({issues_file}): {len(issues_preview)} dòng", flush=True)
@@ -598,6 +730,208 @@ async def _handle_run(args: argparse.Namespace, settings: Settings) -> int:
     return 0 if failed_count == 0 else 1
 
 
+async def _handle_update(args: argparse.Namespace, settings: Settings) -> int:
+    progress_store = ProgressStore(settings.paths.progress_dir)
+    check_only = bool(getattr(args, "check_only", False)) or (args.command == "check")
+
+    pool = DomainSessionPool(
+        per_host_concurrency=1 if check_only else settings.scraper.per_host_concurrency,
+        default_timeout=settings.http.request_timeout,
+    )
+    pw_pool = PlaywrightPool(
+        max_concurrency=1 if check_only else settings.scraper.playwright_concurrency,
+    )
+
+    try:
+        if check_only:
+            report = await check_for_updates(
+                progress_store,
+                pool=pool,
+                pw_pool=pw_pool,
+                target=args.target,
+            )
+        else:
+            run_config = RunConfig.from_settings(settings)
+            report = await update_tracked_stories(
+                progress_store,
+                pool=pool,
+                pw_pool=pw_pool,
+                run_config=run_config,
+                target=args.target,
+                init_stagger=settings.scraper.init_stagger,
+                issues_file=settings.paths.issues_file,
+            )
+    finally:
+        await close_pools(pool=pool, pw_pool=pw_pool, timeout=5.0)
+
+    if args.json:
+        _print_json(report)
+    else:
+        st_code = report.get("status")
+        if st_code == "not_found":
+            print(f"⚠️  Không tìm thấy truyện khớp với {args.target!r} trong progress/.", flush=True)
+            return 1
+        if st_code == "ambiguous":
+            print(f"⚠️  Truy vấn {args.target!r} khớp nhiều truyện:", flush=True)
+            for cand in report.get("candidates") or []:
+                print(f"  - {cand['story_title']} ({cand['story_key']})", flush=True)
+            return 1
+
+        if check_only:
+            checked = report.get("checked_count", 0)
+            avail = report.get("updates_available", 0)
+            total_new = report.get("total_new_chapters", 0)
+            print(
+                f"🔍 Kiểm tra cập nhật: {checked} truyện | {avail} bộ có chương mới (+{total_new} chương)",
+                flush=True,
+            )
+            for item in report.get("items") or []:
+                title = item.get("story_title") or item.get("story_key")
+                ist = item.get("status")
+                if ist == "update_available":
+                    toc_total = item.get("total_toc_chapters")
+                    extra = f" ({item.get('scraped_chapters', 0)}/{toc_total})" if toc_total else ""
+                    print(f"  🆕 {title}: +{item.get('new_chapters_count', 0)} chương mới{extra}", flush=True)
+                elif ist == "up_to_date":
+                    print(f"  ✔ {title}: đã mới nhất ({item.get('scraped_chapters', 0)} chương)", flush=True)
+                else:
+                    print(f"  ⚠️  {title}: {ist} — {item.get('message', '')}", flush=True)
+        else:
+            if st_code == "empty":
+                print("Chưa có truyện nào đang theo dõi trong progress/.", flush=True)
+                return 0
+            print(
+                f"🔄 Cập nhật hoàn tất: {report.get('updated_stories', 0)} bộ có thêm "
+                f"+{report.get('total_added_chapters', 0)} chương "
+                f"({report.get('failed_count', 0)} lỗi)",
+                flush=True,
+            )
+            for item in report.get("items") or []:
+                title = item.get("story_title") or item.get("story_key")
+                ist = item.get("status")
+                if ist == "updated":
+                    print(
+                        f"  ✔ {title}: +{item['added_chapters']} chương "
+                        f"({item['before_chapters']} -> {item['after_chapters']})",
+                        flush=True,
+                    )
+                elif ist == "up_to_date":
+                    print(f"  • {title}: không có chương mới ({item['after_chapters']} chương)", flush=True)
+                else:
+                    print(f"  ❌ {title}: {item.get('message', ist)}", flush=True)
+
+    if check_only:
+        return 0 if report.get("status") == "ok" else 1
+    return 0 if report.get("failed_count", 0) == 0 and report.get("status") in ("ok", "empty") else 1
+
+
+async def _handle_repair(args: argparse.Namespace, settings: Settings) -> int:
+    progress_store = ProgressStore(settings.paths.progress_dir)
+    run_config = RunConfig.from_settings(settings)
+
+    any_specific = bool(args.images or args.missing or args.reclean)
+    do_images = bool(args.images) if any_specific else True
+    do_missing = bool(args.missing) if any_specific else True
+    do_reclean = bool(args.reclean) if any_specific else True
+    dry_run = bool(args.dry_run)
+
+    needs_network = (not dry_run) and (do_images or do_missing)
+    pool = None
+    pw_pool = None
+    if needs_network:
+        pool = DomainSessionPool(
+            per_host_concurrency=settings.scraper.per_host_concurrency,
+            default_timeout=settings.http.request_timeout,
+        )
+        pw_pool = PlaywrightPool(max_concurrency=settings.scraper.playwright_concurrency)
+
+    try:
+        report = await repair_story(
+            args.target,
+            progress_store=progress_store,
+            pool=pool,
+            pw_pool=pw_pool,
+            run_config=run_config,
+            ads_db_file=settings.ads_db_file,
+            do_images=do_images,
+            do_missing=do_missing,
+            do_reclean=do_reclean,
+            dry_run=dry_run,
+        )
+    finally:
+        if needs_network:
+            await close_pools(pool=pool, pw_pool=pw_pool, timeout=5.0)
+
+    if args.json:
+        _print_json(report)
+    else:
+        if report.get("status") != "ok":
+            print(f"⚠️  {report.get('message')}", flush=True)
+            for cand in report.get("candidates") or []:
+                print(f"  - {cand['story_title']} ({cand['story_key']})", flush=True)
+            return 1
+
+        tag = " (dry-run)" if dry_run else ""
+        print(f"🛠️  Repair [{report.get('story_title')}]{tag}: {report.get('output_dir')}", flush=True)
+        if "images" in report:
+            im = report["images"]
+            print(
+                f"  - Ảnh lỗi: tìm thấy {im['total_failed_found']} ảnh ({im['files_with_failed_images']} file) | "
+                f"tải bù {im['recovered']} | còn lỗi {im['still_failed']}",
+                flush=True,
+            )
+        if "missing" in report:
+            ms = report["missing"]
+            gaps = ms.get("missing_indices") or []
+            gap_preview = ", ".join(str(i) for i in gaps[:10]) + ("..." if len(gaps) > 10 else "")
+            print(
+                f"  - Chương khuyết: {len(gaps)} [{gap_preview or 'không có'}] | "
+                f"đã cào bù {ms['backfilled']} | lỗi {ms['failed']}",
+                flush=True,
+            )
+            if ms.get("note"):
+                print(f"    ℹ️  {ms['note']}", flush=True)
+        if "reclean" in report:
+            rc_info = report["reclean"]
+            print(
+                f"  - Reclean AdsFilter: xóa {rc_info['lines_removed']} dòng ở {rc_info['files_cleaned']} file",
+                flush=True,
+            )
+
+    return 0 if report.get("status") == "ok" else 1
+
+
+async def _handle_reset(args: argparse.Namespace, settings: Settings) -> int:
+    progress_store = ProgressStore(settings.paths.progress_dir)
+    report = await reset_stories(
+        progress_store,
+        target=args.target,
+        reset_all=bool(args.reset_all),
+        delete_output=bool(args.delete_output),
+        base_output_dir=settings.paths.output_dir,
+    )
+
+    if args.json:
+        _print_json(report)
+    else:
+        if report.get("status") != "ok":
+            print(f"⚠️  {report.get('message')}", flush=True)
+            for cand in report.get("candidates") or []:
+                print(f"  - {cand['story_title']} ({cand['story_key']})", flush=True)
+            return 1
+
+        count = report.get("reset_count", 0)
+        if count == 0:
+            print("Không có tiến độ nào trong progress/ để xóa.", flush=True)
+        else:
+            print(f"🧹 Đã xóa tiến độ của {count} truyện:", flush=True)
+            for item in report.get("items") or []:
+                del_tag = " + đã xóa thư mục output" if item.get("output_deleted") else ""
+                print(f"  - {item['story_title']} ({item['story_key']}){del_tag}", flush=True)
+
+    return 0 if report.get("status") == "ok" else 1
+
+
 async def async_main(argv: Sequence[str] | None = None) -> int:
     """Hàm bất đồng bộ chính của CLI."""
     parser = build_parser()
@@ -618,6 +952,12 @@ async def async_main(argv: Sequence[str] | None = None) -> int:
         return await _handle_probe(args, settings)
     if cmd == "verify":
         return await _handle_verify(args, settings)
+    if cmd in ("update", "check"):
+        return await _handle_update(args, settings)
+    if cmd == "repair":
+        return await _handle_repair(args, settings)
+    if cmd == "reset":
+        return await _handle_reset(args, settings)
     if cmd == "sites":
         return await _handle_sites(args)
     if cmd == "status":
